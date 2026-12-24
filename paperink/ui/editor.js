@@ -749,7 +749,7 @@ function anchorPane(){
  nudge.append(ui.select('微调步长',[.01,.1,.5,1].map(v=>({value:v,label:v+' mm'})),step,v=>step=+v));
  const confirm=btn(viaExport?'确认并校对':'确认原点',()=>{
   if(!anchor||!readOriginInputs())return;
-  let reviewNext=viaExport;if(JSON.stringify(anchors[page])!==JSON.stringify(anchor))record();anchors[page]={...anchor};exitAnchor();
+  let reviewNext=viaExport;if(anchors[page]?.suggested||JSON.stringify(anchors[page])!==JSON.stringify(anchor))record();anchors[page]={x:anchor.x,y:anchor.y};exitAnchor();
   if(reviewNext)review();else toast('已标定第 '+(page+1)+' 页原点')
  },true);confirm.id='originConfirm';
  let reset=btn('清除本页原点',()=>{
@@ -770,7 +770,7 @@ function updateOriginLabel(){
  const a=mode==='anchor'?anchor:anchors[page],b=$('originBtn');
  if(!b)return;
  b.dataset.set=String(!!a);
- const desc=a?'X '+a.x.toFixed(2)+' · Y '+a.y.toFixed(2)+' mm':'未标定';
+ const desc=a?(a.suggested?'待确认 · ':'')+'X '+a.x.toFixed(2)+' · Y '+a.y.toFixed(2)+' mm':'未标定';
  $('originPos').textContent=desc;
  b.dataset.pvTip=mode==='anchor'?'退出标定 · Esc':desc+' · Ctrl K';
  b.setAttribute('aria-label','原点标定，'+desc);

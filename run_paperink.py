@@ -12,6 +12,10 @@ sys.path.insert(0, str(ROOT))
 
 
 def main():
+    binary = Path(sys.executable).stem.lower()
+    if getattr(sys, "frozen", False) and binary in ("penlocus-cli", "penlocus-mcp"):
+        from paperink.cli import main as agent_main
+        raise SystemExit(agent_main(mcp=binary == "penlocus-mcp"))
     try:
         if "--legacy" in sys.argv or sys.platform != "win32":
             from paperink.gui import launch

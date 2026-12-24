@@ -71,21 +71,20 @@ def main():
     os.chdir(ROOT)
     target.mkdir(parents=True, exist_ok=False)
     install(ROOT / "assets")
-    cmd = [sys.executable, "-m", "PyInstaller", "--onedir", "--windowed", "--noupx",
-           "--name", "PenLocus", "--icon", str(ROOT / "paperink/ui/penlocus-black.ico"),
-           "--add-data", str(ROOT / "assets/graphics.txt") + ":assets", "--hidden-import", "_cffi_backend",
-           "--collect-all", "pythonnet", "--collect-all", "clr_loader",
-           "--distpath", target / "dist", "--workpath", target / "work", "--specpath", target]
-    for asset in ("components.css", "editor.css", "components.js", "editor.js", "desktop.js",
-                  "tips.js", "index.html", "pen-logo-light.svg", "pen-logo-dark.svg",
-                  "penlocus-black.ico", "penlocus-white.ico"):
-        cmd.extend(["--add-data", str(ROOT / "paperink/ui" / asset) + ":paperink/ui"])
-    subprocess.run([*cmd, "run_paperink.py"], check=True)
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--distpath", target / "dist",
+                    "--workpath", target / "work", "PenLocus.spec"], check=True)
     app = target / "dist/PenLocus"
-    for name in ("WebView2-LICENSE.txt", "WebView2-NOTICE.txt", "LICENSE", "NOTICE", "README.md", "ARPHICPL.TXT", "FONTS.md", "THIRD_PARTY.md", "docs/GUIDE.md"):
-        (app / name).parent.mkdir(exist_ok=True)
+    for name in ("WebView2-LICENSE.txt", "WebView2-NOTICE.txt", "LICENSE", "NOTICE", "README.md", "ARPHICPL.TXT", "FONTS.md", "THIRD_PARTY.md", "docs/GUIDE.md", "docs/AUTOMATION.md"):
+        (app / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(name, app / name)
     shutil.copytree("docs/screenshots", app / "docs/screenshots")
+    skill = Path("skills/penlocus")
+    for name in ("SKILL.md", "agents/openai.yaml", "scripts/detect_penlocus.py",
+                 "references/cli.md", "references/mcp.md", "references/typography.md",
+                 "references/calibration.md", "references/troubleshooting.md"):
+        dest = app / skill / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(skill / name, dest)
     licenses = app / "licenses"
     licenses.mkdir()
     shutil.copyfile(Path(sys.base_prefix) / "LICENSE.txt", licenses / "Python.txt")

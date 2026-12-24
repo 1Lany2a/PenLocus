@@ -1,0 +1,68 @@
+# 让 AI 使用域笔PenLocus
+
+从 1.1.0 起，Windows 包含三个共用字库的程序。打开 `PenLocus.exe` 可以人工排版，终端脚本调用 `penlocus-cli.exe`，支持本地 stdio 的 Agent 客户端启动 `penlocus-mcp.exe`。无需开启端口。模型和识别表格的能力由客户端提供。
+
+## 先试一份表格
+
+在安装目录或便携版根目录打开 PowerShell。MSI 的默认目录是 `$env:LOCALAPPDATA\PenLocusApp`。在文档目录下准备一个单独的文件夹 PenLocusJob，将按实际大小打印的表格对应的 A4 PDF 放进去并命名为 form.pdf。以下尺寸对应[教程里的植物观察卡](GUIDE.md)，其他表格请先测量。
+
+```powershell
+$job = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'PenLocusJob'
+$cli = Join-Path $PWD 'penlocus-cli.exe'
+& $cli --workspace $job create-project form.pdf --output draft.plx
+& $cli --workspace $job render-page draft.plx --output page.png
+& $cli --workspace $job check-glyphs --project draft.plx --text 银杏
+& $cli --workspace $job add-block draft.plx --output filled.plx --text 银杏 --x-mm 51 --y-mm 43 --width-mm 106 --height-mm 14 --font-size-mm 8
+& $cli --workspace $job set-origin filled.plx --output review.plx --x-mm 14 --y-mm 39
+& $cli --workspace $job validate-layout review.plx
+& $cli --workspace $job render-preview review.plx --output preview.png
+```
+
+在桌面版打开 review.plx，保留同目录的 form.pdf。原点标为「待确认」。查看叠加图，按 Ctrl+K 核对建议位置。桌面端和 Agent 通过保存后的工程交接，已打开的窗口不会自动刷新。重复试验请换输出名。
+
+CLI 的标准输出为 UTF-8 JSON，成功时有 `ok` 和 `result`。调用失败返回非零退出码，参数用法错误显示帮助。命令成功只说明动作完成，`valid: false` 表示该页还有问题或没有有效文字。用 `--help` 查看命令及参数。源码运行可用 `python -m paperink.cli` 代替可执行文件。
+
+## 安装配套 Skill
+
+把 [skills/penlocus](../skills/penlocus/SKILL.md) 整个目录复制到客户端的技能目录，保留 agents、references 和 scripts。Codex 用户可放到 `~/.codex/skills/penlocus`，在新会话里调用 `$penlocus`。若已有同名技能，先核对版本再更新。
+
+有 MCP 时，Skill 可直接使用连接的工具。只有终端时也可以运行 CLI。Windows 安装版可使用下面的可选脚本定位程序，便携版加上 `--install-dir` 和解压目录。脚本需要本机 Python，仅读取路径，不修改客户端设置。
+
+```powershell
+python skills/penlocus/scripts/detect_penlocus.py
+```
+
+## 接入 MCP
+
+在客户端的本地 MCP 配置中注册名为 penlocus 的服务，传输类型选 stdio。下面的 PowerShell 会根据当前目录和上面的工作目录生成一份可复制的 JSON 配置，无需手写路径。仅复制客户端所需部分，保留原有配置。
+
+```powershell
+@{ mcpServers = @{ penlocus = @{
+    command = (Resolve-Path .\penlocus-mcp.exe).Path
+    args = @('--workspace', (Resolve-Path $job).Path)
+} } } | ConvertTo-Json -Depth 5
+```
+
+使用 TOML 的客户端可将生成的 command 和 args 放在 `[mcp_servers.penlocus]` 下。源码模式使用虚拟环境的 Python，工作目录设为源码根目录，参数依次为 `-m`、`paperink.mcp`、`--workspace` 和底稿目录绝对路径。客户端负责启动和关闭服务，工具列表应有 16 项。可把 [penlocus Skill](../skills/penlocus/SKILL.md) 所在目录放入客户端支持的技能目录。
+
+可以用下面的请求测试连接。
+
+> 请读取 form.pdf，先给我看第一页。把「银杏」写到植物名称栏，字号 8 mm。选表格左上交点作为建议原点，检查排版后交付新工程和预览，暂不出码。
+
+## 接口约定
+
+| 工具 | 作用 |
+| --- | --- |
+| create_project、open_project、save_project | 从 PDF 建档、检查已有工程、另存副本 |
+| get_document_info、render_page | 读取页面尺寸和参数、查看底稿 |
+| list_fonts、check_glyphs | 查看字体键和可用字形，建议指定 project |
+| list_blocks、add_block、update_block、delete_block | 读取与修改书写区，按 block_id 定位已有区域 |
+| render_preview、validate_layout | 查看叠加图、检查每个区域的缺字和溢出 |
+| set_origin | 将建议原点写入新工程，保留人工确认环节 |
+| export_ink_pdf、export_gcode | 输出单页墨迹或经用户核对的单页指令 |
+
+- 文件均为工作目录内的普通文件名，禁止嵌套路径和覆盖。每次显式指定输入工程，修改时传新的 output，下一次用新文件名。正文变化会清除该块局部格式。一个工作目录只放本次允许 Agent 读取的 PDF 和工程。客户端可能把文件内容和预览发给模型，请自行核对其数据政策。
+- 工具名和参数用下划线，CLI 对应连字符。CLI 中必填的工程或底稿紧跟子命令，其余参数使用选项。页码从 1 开始，open_project 和 save_project 默认使用工程记忆页，其余分页工具默认第 1 页。表格位置单位为 mm，从页面左上角量起。图像换算示例见 Skill。
+- MCP 渲染时不传 output 会直接返回 PNG 图片及尺寸，传入则保存 PNG。CLI 渲染必须指定 output。红框表示缺字或溢出，十字定位原点。预览不验证表格语义或实机位置。
+- 调用 `update_block` 时可传入 `{"project":"review.plx","block_id":"fill-001","font_size_mm":7,"output":"small.plx"}`。支持字号、字间距、行距、对齐、字体键、随机手写开关与强度。设置范围请查看工具定义。
+- 导出指令前先在桌面端核对实际笔轴设置并保存，检查上位机和设备方向。执行 `export_gcode` 会重新排版、生成并虚拟回放，最后由 Windows 本机用户核对原点和出码参数。无法弹窗时请在桌面端完成导出。全程不连接设备。

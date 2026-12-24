@@ -19,7 +19,7 @@ from .core import Document, PaperInkError
 MM = 72 / 25.4
 
 
-def export_ink_pdf(doc: Document, page_number: int, output_path) -> str:
+def ink_pdf_bytes(doc: Document, page_number: int) -> bytes:
     doc._check_page(page_number)
     paths = doc.preview_paths(page_number)
     invalid = [i for i in doc.fills(page_number) if i.text.strip() and i.layout_state != "valid"]
@@ -27,16 +27,8 @@ def export_ink_pdf(doc: Document, page_number: int, output_path) -> str:
         raise PaperInkError("有未通过排版校验的填写块，不导出预览：" + "、".join(i.id for i in invalid))
     if not paths:
         raise PaperInkError("本页没有可预览的新增笔迹")
-    destination = Path(output_path).resolve()
-    if destination == doc.pdf_path or destination.suffix.lower() != ".pdf":
-        raise PaperInkError("预览请导出为新 PDF，不能覆盖原稿")
     width_mm, height_mm = doc.page_sizes_mm[page_number - 1]
-    temp = destination.with_name(".%s.%s.tmp" % (destination.name, os.getpid()))
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    if destination.exists():
-        raise PaperInkError("目标预览 PDF 已存在，未覆盖")
-    try:
-        out = pymupdf.open()
+    with pymupdf.open() as out:
         page = out.new_page(width=width_mm * MM, height=height_mm * MM)
         # A blank texture-free sheet: only pen-down paths, not background,
         # printed text, bounding boxes, selection handles, or travel moves.
@@ -46,12 +38,23 @@ def export_ink_pdf(doc: Document, page_number: int, output_path) -> str:
                 page.draw_circle(points[0], radius=0.135 * MM, color=None, fill=(0.06, 0.12, 0.16))
             else:
                 page.draw_polyline(points, color=(0.06, 0.12, 0.16), width=0.43 * MM, lineCap=1, lineJoin=1, overlay=True)
-        payload = out.tobytes(garbage=4, deflate=True)
+        return out.tobytes(garbage=4, deflate=True)
+
+
+def export_ink_pdf(doc: Document, page_number: int, output_path) -> str:
+    destination = Path(output_path).resolve()
+    if destination == doc.pdf_path or destination.suffix.lower() != ".pdf":
+        raise PaperInkError("预览请导出为新 PDF，不能覆盖原稿")
+    payload = ink_pdf_bytes(doc, page_number)
+    temp = destination.with_name(".%s.%s.tmp" % (destination.name, os.getpid()))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        raise PaperInkError("目标预览 PDF 已存在，未覆盖")
+    try:
         with temp.open("xb") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        out.close()
         os.replace(temp, destination)
     finally:
         if temp.exists():
