@@ -584,6 +584,7 @@ class Document:
         self._read_pdf(readonly=True)
         self._fills: dict[int, list[FillItem]] = {}
         self.calibrations: dict[int, Calibration] = {}
+        self.suggested_origins = {}
         # Variation is deterministic and depends on the glyph/index/settings,
         # never on the block rectangle. Keep recent native-mm shapes so a
         # move or resize does not re-run the random transform for every glyph.
@@ -982,7 +983,7 @@ class Document:
                 reasons.append("%s：%s" % (item.id, item.write_state))
         if not [i for i in self.fills(page_number) if i.text.strip() and i.layout_state == "valid"]:
             reasons.append("此页没有可输出的新填写内容")
-        if not self.calibration(page_number).is_valid:
+        if page_number in self.suggested_origins or not self.calibration(page_number).is_valid:
             reasons.append("此页尚未确认纸张原点（请把笔尖对到所选参照点并确认）")
         return reasons
 
@@ -1009,6 +1010,7 @@ class Document:
         cal.confirmed = True
         if not cal.is_valid:
             raise PaperInkError("标定数据未通过验证")
+        self.suggested_origins.pop(page_number, None)
         self.calibrations[page_number] = cal
         return cal
 
@@ -1016,7 +1018,7 @@ class Document:
         """The work XY is the paper XY; no numeric offset or axis flip."""
         self._check_page(page_number)
         cal = self.calibration(page_number)
-        if not cal.is_valid:
+        if page_number in self.suggested_origins or not cal.is_valid:
             raise PaperInkError("此页尚未确认纸张原点，不能生成书写指令")
         converted = []
         for stroke in self.preview_paths(page_number):
@@ -1067,11 +1069,25 @@ class Document:
 
     def clear_calibration(self, page_number: int) -> None:
         self._check_page(page_number)
+        self.suggested_origins.pop(page_number, None)
         self.calibrations[page_number] = Calibration(page_number=page_number, pdf_sha256=self.pdf_sha256, page_size_mm=self.page_sizes_mm[page_number - 1])
 
     def export_work_plan(self, page_number: int) -> dict:
         """Build a detached offline coordinate snapshot for the current page."""
         return self.machine_plan(page_number)
+
+    def suggest_origin(self, page, x, y):
+        self._check_page(page)
+        w, h = self.page_sizes_mm[page - 1]
+        x, y = _finite(x, "X"), _finite(y, "Y")
+        if not (0 <= x <= w and 0 <= y <= h):
+            raise PaperInkError("建议原点超出纸张范围")
+        # Older readers must not mistake a superseded calibration for approval.
+        previous = self.calibrations.get(page)
+        if previous:
+            self.calibrations[page] = Calibration(page_number=page, pdf_sha256=self.pdf_sha256,
+                                                  bounds_mm=previous.bounds_mm, page_size_mm=(w, h))
+        self.suggested_origins[page] = (x, y)
 
     def to_project(self, current_page: int = 1) -> dict:
         self._check_page(current_page)
@@ -1088,6 +1104,7 @@ class Document:
                                           for items in self._fills.values() for i in items) else SCHEMA,
             "pdf_sha256": self.pdf_sha256, "page_count": self.page_count,
             "page_sizes_mm": copy.deepcopy(self.page_sizes_mm), "current_page": current_page,
+            **({"suggested_origins": dict(self.suggested_origins)} if self.suggested_origins else {}),
             "fills_by_page": fills, "calibrations": {str(k): v.to_dict() for k, v in self.calibrations.items()},
             "catalog_sha256": self.catalog.source_sha256, "next_id": self.next_id,
             "export_options": export_options,
@@ -1182,6 +1199,10 @@ class Document:
                 seen.add(item.id)
                 items.append(item)
             doc._fills[page] = items
+        for key, point in project.get("suggested_origins", {}).items():
+            if not isinstance(point, list) or len(point) != 2:
+                raise PaperInkError("建议原点坐标格式错误")
+            doc.suggest_origin(int(key), *point)
         for key, data in project.get("calibrations", {}).items():
             page = int(key)
             doc._check_page(page)

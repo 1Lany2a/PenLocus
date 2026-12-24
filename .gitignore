@@ -36,6 +36,7 @@ graphics.txt
 *.plx
 *.msi
 *.spec
+!PenLocus.spec
 *.gcode
 *.nc
 *.log

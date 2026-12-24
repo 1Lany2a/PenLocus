@@ -1,0 +1,4 @@
+interface:
+  display_name: "域笔PenLocus"
+  short_description: "在 A4 表格上排版写字机笔迹，检查预览并标记书写原点"
+  default_prompt: "请用 $penlocus 在 A4 底稿上安排文字，检查排版并交付可编辑工程和预览。"

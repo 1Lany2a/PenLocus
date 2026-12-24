@@ -145,7 +145,11 @@ class Session:
                 raise PaperInkError("底稿页面宽高不能小于 6 mm")
             pages.append([self.block(i, keys) for i in doc.fills(p)])
             cal = doc.calibrations.get(p)
-            origins.append(dict(zip(("x", "y"), cal.origin_page_mm)) if cal and cal.is_valid else None)
+            if p in doc.suggested_origins:
+                x, y = doc.suggested_origins[p]
+                origins.append(dict(x=x, y=y, suggested=True))
+            else:
+                origins.append(dict(zip(("x", "y"), cal.origin_page_mm)) if cal and cal.is_valid else None)
         self.doc, self.keys, self.fonts = doc, keys, fonts
         self.blank = action == "blank"
         self.version += 1
@@ -182,7 +186,7 @@ class Session:
     def snapshot(self, state, *, single=False):
         # Share immutable PDF bytes and native glyph cache, never accept frozen paths from JS.
         doc = copy.copy(self.doc)
-        doc._fills, doc.calibrations = {}, {}
+        doc._fills, doc.calibrations, doc.suggested_origins = {}, {}, {}
         seen = set()
         pages = state["pages"]
         if len(pages) != doc.page_count or len(state["anchors"]) != doc.page_count:
@@ -201,6 +205,11 @@ class Session:
             origin = state["anchors"][p - 1]
             if origin is not None:
                 old = self.doc.calibrations.get(p)
+                if origin.get("suggested"):
+                    if old:
+                        doc.calibrations[p] = old
+                    doc.suggest_origin(p, origin["x"], origin["y"])
+                    continue
                 doc.set_calibration(p, origin_page_mm=[origin["x"], origin["y"]],
                                     bounds_mm=old.bounds_mm if old else None)
         doc.next_id = max([doc.next_id] + [int(key[5:]) + 1 for key in seen])
@@ -249,7 +258,7 @@ class Session:
                 export_ink_pdf(doc, p, target)
                 return target.name
             return None
-        if op not in ("review", "gcode") or not doc.calibration(p).is_valid:
+        if op not in ("review", "gcode") or p in doc.suggested_origins or not doc.calibration(p).is_valid:
             raise PaperInkError("请重新核对本页原点")
         job = build_grbl_job(doc, p, **doc.export_job_options())
         compared = compare_grbl_job(job, replay_grbl(job["gcode"]))
