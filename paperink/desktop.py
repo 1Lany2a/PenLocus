@@ -1,0 +1,416 @@
+# 域笔PenLocus contributors | AGPL-3.0-only
+# See NOTICE for the attribution requirement under section 7(b).
+"""Local WebView2 host. Paths enter the application only through native dialogs."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import hashlib
+import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .core import (Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
+                   FONTS_DEFAULT, _finite, digest_bytes, digest_obj, preferred_font_asset)
+from .machine import build_grbl_job, write_grbl_job
+from .preview import export_ink_pdf
+from .replay import compare_grbl_job, replay_grbl
+
+
+TITLE = "域笔PenLocus"
+UI = Path(__file__).with_name("ui")
+ALIGN = {"start": "left", "center": "center", "end": "right"}
+REVERSE = {v: k for k, v in ALIGN.items()}
+
+
+def theme_path():
+    return Path(os.environ["LOCALAPPDATA"]) / "PenLocus" / "theme.txt"
+
+
+def save_theme(theme):
+    if theme not in ("light", "dark"):
+        raise PaperInkError("主题无效")
+    path = theme_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(theme, encoding="ascii")
+
+
+def page_html():
+    html = (UI / "index.html").read_text("utf-8")
+    try:
+        if theme_path().read_bytes() == b"dark":
+            html = html.replace('data-theme="light"', 'data-theme="dark"')
+    except (KeyError, OSError):
+        pass
+    scripts = []
+    for name in ("components.css", "editor.css", "components.js", "editor.js", "desktop.js", "tips.js"):
+        data = (UI / name).read_text("utf-8")
+        if name.endswith(".js"):
+            digest = hashlib.sha256(data.encode("utf-8")).digest()
+            scripts.append("'sha256-" + base64.b64encode(digest).decode("ascii") + "'")
+        html = html.replace("{{" + name + "}}", data)
+    html = html.replace("{{scripts}}", " ".join(scripts))
+    for theme in ("light", "dark"):
+        data = base64.b64encode((UI / f"pen-logo-{theme}.svg").read_bytes()).decode("ascii")
+        html = html.replace("{{" + theme + "}}", "data:image/svg+xml;base64," + data)
+    return html
+
+
+def translate(mapping, key, convert):
+    return {pos: {k: convert(v) if k == key else v for k, v in style.items()}
+            for pos, style in mapping.items()}
+
+
+def positive_id(value):
+    if type(value) is not int or not 1 <= value < 2**53:
+        raise PaperInkError("书写区编号无效")
+    return value
+
+
+def ink_data(layout):
+    strokes, dots = [], []
+    for glyph in layout["placements"]:
+        for stroke in glyph["strokes_mm"]:
+            if len(stroke) == 1:
+                dots.append(stroke[0])
+            else:
+                strokes.append("M" + " ".join(f"{x},{y}" for x, y in stroke))
+    return {"path": "".join(strokes), "dots": dots, "missing": layout["missing"],
+            "overflow": layout["overflow"]}
+
+
+class Session:
+    """All PDF and glyph operations run in one worker. Never trust browser paths or strokes."""
+
+    def __init__(self, catalog, pick):
+        self.catalog = catalog
+        self.pick = pick
+        self.version = 0
+        self.doc = None
+        self.review = None
+
+    def font(self, index):
+        if type(index) is not int or not 0 <= index < len(self.keys):
+            raise PaperInkError("字体不可用，请检查字库")
+        return self.keys[index]
+
+    def block(self, item, keys):
+        if item.write_state not in ("unplanned", "need_review"):
+            raise PaperInkError("工程含已书写或结果未确认的区域，请在旧版中核对")
+        strengths = [getattr(item, k) for k in VARIATION_STRENGTH_FIELDS]
+        number = positive_id(int(item.id[5:]))
+        if f"fill-{number:03d}" != item.id:
+            raise PaperInkError("书写区编号格式无效")
+        return dict(id=number, text=item.text, x=item.x_mm, y=item.y_mm,
+                    w=item.width_mm, h=item.height_mm, size=item.font_size_mm, gap=item.letter_spacing_mm,
+                    line=item.line_height_mm, align=REVERSE[item.align], font=keys.index(item.font_key),
+                    random=item.variation_enabled, power=strengths[0], strengths=strengths, seed=item.variation_seed,
+                    runs=translate(item.runs, "font", keys.index),
+                    paras=translate(item.paragraphs, "align", REVERSE.__getitem__))
+
+    def open(self, action):
+        current = 1
+        if action == "blank":
+            doc = Document.blank(self.catalog)
+        else:
+            path = self.pick("pdf" if action == "import" else "plx")
+            if path is None:
+                return None
+            if action == "import":
+                doc = Document.open_pdf(path, self.catalog)
+            else:
+                catalog = self.catalog
+                if catalog.source_path != FONTS_DEFAULT.resolve():
+                    recorded = json.loads(path.read_text("utf-8")).get("catalog_sha256")
+                    if recorded != catalog.source_sha256 and recorded not in catalog.compatible_project_sha256s:
+                        fallback = GlyphCatalog(FONTS_DEFAULT)
+                        if recorded == fallback.source_sha256:
+                            catalog = fallback
+                try:
+                    doc, current = Document.load_project(path, None, catalog)
+                except PaperInkError as exc:
+                    if not str(exc).startswith(("底稿 PDF 不存在", "PDF 版本/内容已变化")):
+                        raise
+                    pdf = self.pick("pdf")
+                    if not pdf:
+                        return None
+                    doc, current = Document.load_project(path, pdf, catalog)
+        pages, origins = [], []
+        fonts = dict(doc.catalog.font_choices())
+        keys = list(fonts)
+        for p, dims in enumerate(doc.page_sizes_mm, 1):
+            if min(dims) < 6:
+                raise PaperInkError("底稿页面宽高不能小于 6 mm")
+            pages.append([self.block(i, keys) for i in doc.fills(p)])
+            cal = doc.calibrations.get(p)
+            origins.append(dict(zip(("x", "y"), cal.origin_page_mm)) if cal and cal.is_valid else None)
+        self.doc, self.keys, self.fonts = doc, keys, fonts
+        self.blank = action == "blank"
+        self.version += 1
+        self.review = None
+        return dict(version=self.version, pages=pages, first=current - 1, anchors=origins, sizes=doc.page_sizes_mm,
+                    name="空白 A4" if action == "blank" else doc.pdf_path.name, blank=action == "blank",
+                    fonts=list(self.fonts.values()), options=doc.export_job_options(), nextId=doc.next_id)
+
+    def item(self, p, b):
+        text = b["text"]
+        if not isinstance(text, str) or len(text) > 20000:
+            raise PaperInkError("单个书写区最多可容纳 20000 个字符")
+        number = positive_id(b["id"])
+        strengths = b.get("strengths", [b["power"]] * 5)
+        if len(strengths) != 5:
+            raise PaperInkError("手写变化参数无效")
+        values = dict(id=f"fill-{number:03d}", page_number=p, text=text, x_mm=b["x"], y_mm=b["y"],
+                      width_mm=b["w"], height_mm=b["h"], font_key=self.font(b["font"]),
+                      font_size_mm=b["size"], line_height_mm=b["line"], align=ALIGN[b["align"]],
+                      letter_spacing_mm=b.get("gap", 0), variation_enabled=b["random"], variation_seed=b["seed"],
+                      runs=translate(b.get("runs", {}), "font", self.font),
+                      paragraphs=translate(b.get("paras", {}), "align", ALIGN.__getitem__),
+                      **dict(zip(VARIATION_STRENGTH_FIELDS, strengths)))
+        item = FillItem.from_dict(values)
+        w, h = self.doc.page_sizes_mm[p - 1]
+        if (min(item.x_mm, item.y_mm) < 0 or min(item.width_mm, item.height_mm) < 1
+                or item.x_mm + item.width_mm > w + .001 or item.y_mm + item.height_mm > h + .001):
+            raise PaperInkError("书写区必须完整位于纸张内")
+        for style in item.runs.values():
+            if style.get("font", item.font_key) not in self.fonts:
+                raise PaperInkError("选区字体不可用")
+        return item
+
+    def snapshot(self, state, *, single=False):
+        # Share immutable PDF bytes and native glyph cache, never accept frozen paths from JS.
+        doc = copy.copy(self.doc)
+        doc._fills, doc.calibrations = {}, {}
+        seen = set()
+        pages = state["pages"]
+        if len(pages) != doc.page_count or len(state["anchors"]) != doc.page_count:
+            raise PaperInkError("底稿页数已变化")
+        for p, blocks in enumerate(pages, 1):
+            if single and p != state["page"]:
+                continue
+            items = []
+            for block in blocks:
+                item = self.item(p, block)
+                if item.id in seen:
+                    raise PaperInkError("书写区编号重复")
+                seen.add(item.id)
+                items.append(item)
+            doc._fills[p] = items
+            origin = state["anchors"][p - 1]
+            if origin is not None:
+                old = self.doc.calibrations.get(p)
+                doc.set_calibration(p, origin_page_mm=[origin["x"], origin["y"]],
+                                    bounds_mm=old.bounds_mm if old else None)
+        doc.next_id = max([doc.next_id] + [int(key[5:]) + 1 for key in seen])
+        opts = state["options"]
+        doc.set_export_options(pen_down_mm=_finite(opts["pen_down_mm"], "落笔 Z"),
+                               return_to_start=opts["return_to_start"], dot_dwell_ms=opts["dot_dwell_ms"])
+        return doc
+
+    def save(self, doc, p):
+        dest = self.pick("plx", "PenLocus.plx")
+        if not dest:
+            return None
+        pdf = None
+        if (self.blank or doc.pdf_path.parent != dest.parent or not doc.pdf_path.is_file()
+                or digest_bytes(doc.pdf_path.read_bytes()) != doc.pdf_sha256):
+            pdf = dest.with_suffix(".pdf")
+            if pdf == doc.pdf_path:
+                pdf = dest.with_suffix(".source.pdf")
+        doc.save_project(dest, pdf, current_page=p)
+        return dest.name
+
+    def execute(self, op, state):
+        if op in ("blank", "open", "import"):
+            return self.open(op)
+        if not self.doc or state["version"] != self.version:
+            raise PaperInkError("底稿已切换，请重试")
+        p = state["page"]
+        self.doc._check_page(p)
+        if op == "render":
+            raw = self.doc.render(p, 36 if state["small"] else 155)
+            return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
+        if op == "layout":
+            result = []
+            for block in state["blocks"]:
+                item = self.item(p, block)
+                lines = []
+                data = self.doc._layout(item, lines=lines)
+                result.append(dict(lines=lines, **ink_data(data)))
+            return result
+        doc = self.snapshot(state, single=op != "save")
+        if op == "save":
+            return self.save(doc, p)
+        if op == "pdf":
+            target = self.pick("pdf", f"PenLocus-{p}.pdf")
+            if target:
+                export_ink_pdf(doc, p, target)
+                return target.name
+            return None
+        if op not in ("review", "gcode") or not doc.calibration(p).is_valid:
+            raise PaperInkError("请重新核对本页原点")
+        job = build_grbl_job(doc, p, **doc.export_job_options())
+        compared = compare_grbl_job(job, replay_grbl(job["gcode"]))
+        if not compared["passed"]:
+            raise PaperInkError("虚拟回放与计划笔迹不一致，已阻止导出")
+        signature = (digest_obj(state), job["sha256"])
+        if op == "review":
+            self.review = signature
+            return dict(strokes=job["strokes"], points=job["pen_down_points"], lines=job["command_lines"],
+                        dots=job["single_point_count"], feed=job["feed_mm_min"], end=compared["final_mm"])
+        if signature != self.review:
+            raise PaperInkError("内容或参数已改变，请重新校对")
+        target = self.pick("gcode", f"PenLocus-{p}.gcode")
+        if not target:
+            return None
+        write_grbl_job(job, target)
+        self.review = None
+        return target.name
+
+
+def choose(window, extension, filename=None):
+    from webview import FileDialog
+    from System import Action
+
+    kind = FileDialog.SAVE if filename else FileDialog.OPEN
+    legacy = extension == "plx" and not filename
+    filters = "PenLocus (*.plx;*.paperink)" if legacy else f"{extension.upper()} (*.{extension})"
+    result = None
+
+    def show_dialog():
+        nonlocal result
+        result = window.create_file_dialog(kind, save_filename=filename or "",
+                                           file_types=(filters,))
+
+    # Explorer dialogs require an STA thread. The document worker is not one.
+    window.native.Invoke(Action(show_dialog))
+    if not result:
+        return None
+    path = Path(result[0] if isinstance(result, (tuple, list)) else result)
+    if not path.suffix and filename:
+        path = path.with_suffix("." + extension)
+    allowed = (".plx", ".paperink") if legacy else ("." + extension,)
+    if path.suffix.lower() not in allowed or path.is_symlink():
+        raise PaperInkError("请指定有效的 ." + extension + " 文件")
+    if not filename and path.stat().st_size > 160 * 1024 * 1024:
+        raise PaperInkError("文件超过 160 MB，请先拆分")
+    if filename and path.exists():
+        raise PaperInkError("该文件已存在，请使用新文件名以保留原件")
+    return path.resolve()
+
+
+def shell_icon():
+    """Select the contrasting mark for the Windows taskbar, independent of editor theme."""
+    import winreg
+
+    tile = "white"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            if winreg.QueryValueEx(key, "SystemUsesLightTheme")[0]:
+                tile = "black"
+    except OSError:
+        pass
+    return UI / f"penlocus-{tile}.ico"
+
+
+def window_action(window, action):
+    from webview.window import FixPoint
+
+    if action == "close":
+        window.destroy()
+    elif action == "minimize":
+        window.minimize()
+    elif action == "toggle":
+        from System import Action
+        from System.Drawing import Rectangle
+        from System.Windows.Forms import FormWindowState, Screen
+
+        def toggle():
+            form = window.native
+            if form.WindowState == FormWindowState.Maximized:
+                form.WindowState = FormWindowState.Normal
+            else:
+                screen = Screen.FromControl(form)
+                area = screen.WorkingArea
+                form.MaximizedBounds = Rectangle(area.X - screen.Bounds.X, area.Y - screen.Bounds.Y,
+                                                  area.Width, area.Height)
+                form.WindowState = FormWindowState.Maximized
+
+        window.native.Invoke(Action(toggle))
+    elif isinstance(action, dict) and action.get("edge") in ("n", "s", "e", "w", "ne", "nw", "se", "sw"):
+        edge = action["edge"]
+        fixed = FixPoint.SOUTH if "n" in edge else FixPoint.NORTH
+        fixed |= FixPoint.EAST if "w" in edge else FixPoint.WEST
+        width = max(760, min(16384, round(_finite(action["width"], "窗口宽度"))))
+        height = max(560, min(16384, round(_finite(action["height"], "窗口高度"))))
+        window.resize(width, height, fixed)
+    else:
+        raise PaperInkError("窗口操作无效")
+
+
+def launch(root, *, on_start=None, hidden=False):
+    import ctypes
+    import webview
+
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PenLocus.Desktop")
+    webview.settings["ALLOW_FILE_URLS"] = False
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+    webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
+    webview.settings["DRAG_REGION_SELECTOR"] = ".top, .top > .line, .top .logo, .top .brand, .top .brand span"
+    window = webview.create_window(TITLE, html=page_html(), width=1380, height=880,
+                                   min_size=(760, 560), hidden=hidden, text_select=True,
+                                   frameless=True, easy_drag=False,
+                                   localization={"global.quitConfirmation": "有未保存的修改，确定放弃并退出？"})
+    worker = ThreadPoolExecutor(max_workers=1)
+    session = Session(GlyphCatalog(preferred_font_asset(root)), lambda *args: choose(window, *args))
+
+    def request(op, state):
+        try:
+            if op == "theme":
+                save_theme(state)
+                return {"data": True}
+            if op == "window":
+                window_action(window, state)
+                return {"data": True}
+            if op == "dirty":
+                window.confirm_close = bool(state)
+                return {"data": True}
+            return {"data": worker.submit(session.execute, op, state).result()}
+        except PaperInkError as exc:
+            return {"error": str(exc)[:220]}
+        except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
+            return {"error": "工程或排版参数无效，请检查底稿和字体版本"}
+        except OSError:
+            return {"error": "无法读写指定文件，请检查文件权限或更换目录"}
+        except Exception:
+            return {"error": "操作未完成，当前文件已保留"}
+
+    def lock_navigation():
+        from System.Drawing import Size
+        from System.Windows.Forms import Screen
+
+        form = window.native
+        area = Screen.FromControl(form).WorkingArea
+        form.Size = Size(min(form.Width, area.Width), min(form.Height, area.Height))
+        initial = True
+
+        def guard(sender, args):
+            nonlocal initial
+            # NavigateToString reports the initial document as a data URI.
+            args.Cancel = not (initial and (args.Uri == "about:blank" or args.Uri.startswith("data:text/html")))
+            initial = False
+
+        window.native.webview.NavigationStarting += guard
+
+    window.expose(request)
+    window.events.before_show += lock_navigation
+    window.events.maximized += lambda: window.run_js("setMaximized(true)")
+    window.events.restored += lambda: window.run_js("setMaximized(false)")
+    try:
+        webview.start(on_start, (window, session) if on_start else None,
+                      gui="edgechromium", icon=str(shell_icon()))
+    finally:
+        worker.shutdown(wait=True)

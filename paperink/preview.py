@@ -1,0 +1,59 @@
+# 域笔PenLocus contributors | AGPL-3.0-only
+# See NOTICE for the attribution requirement under section 7(b).
+"""Export a NEW auxiliary preview PDF containing only the added ink.
+
+The source PDF is never opened by this function; the writer starts a brand
+new document so the original printed material cannot end up in the output.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pymupdf
+
+from .core import Document, PaperInkError
+
+
+MM = 72 / 25.4
+
+
+def export_ink_pdf(doc: Document, page_number: int, output_path) -> str:
+    doc._check_page(page_number)
+    paths = doc.preview_paths(page_number)
+    invalid = [i for i in doc.fills(page_number) if i.text.strip() and i.layout_state != "valid"]
+    if invalid:
+        raise PaperInkError("有未通过排版校验的填写块，不导出预览：" + "、".join(i.id for i in invalid))
+    if not paths:
+        raise PaperInkError("本页没有可预览的新增笔迹")
+    destination = Path(output_path).resolve()
+    if destination == doc.pdf_path or destination.suffix.lower() != ".pdf":
+        raise PaperInkError("预览请导出为新 PDF，不能覆盖原稿")
+    width_mm, height_mm = doc.page_sizes_mm[page_number - 1]
+    temp = destination.with_name(".%s.%s.tmp" % (destination.name, os.getpid()))
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        raise PaperInkError("目标预览 PDF 已存在，未覆盖")
+    try:
+        out = pymupdf.open()
+        page = out.new_page(width=width_mm * MM, height=height_mm * MM)
+        # A blank texture-free sheet: only pen-down paths, not background,
+        # printed text, bounding boxes, selection handles, or travel moves.
+        for stroke in paths:
+            points = [pymupdf.Point(x * MM, y * MM) for x, y in stroke["points_mm"]]
+            if len(points) == 1:
+                page.draw_circle(points[0], radius=0.135 * MM, color=None, fill=(0.06, 0.12, 0.16))
+            else:
+                page.draw_polyline(points, color=(0.06, 0.12, 0.16), width=0.43 * MM, lineCap=1, lineJoin=1, overlay=True)
+        payload = out.tobytes(garbage=4, deflate=True)
+        with temp.open("xb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        out.close()
+        os.replace(temp, destination)
+    finally:
+        if temp.exists():
+            temp.unlink()
+    return str(destination)

@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 240 240">
+<path d="M101 47H61V83 M139 47H174L202 70V78H174V47 M61 112V202H101 M202 112V202H139" fill="none" stroke="#202020" stroke-width="10" />
+<rect x="113" y="19" width="14" height="61.5" rx="1" fill="#202020" />
+<rect x="113" y="114.5" width="14" height="110.5" rx="1" fill="#202020" />
+<rect x="32" y="91" width="71" height="13" rx="1" fill="#202020" />
+<rect x="137" y="91" width="85" height="13" rx="1" fill="#202020" />
+<circle cx="120" cy="97.5" r="8" fill="none" stroke="#202020" stroke-width="4" />
+<path d="M76 69H100 M139 69H161 M76 126H100 M139 126H185 M76 144H100 M139 144H185 M76 162H100 M139 162H185 M76 180H100 M139 180H185" fill="none" stroke="#92928E" stroke-width="4" />
+</svg>

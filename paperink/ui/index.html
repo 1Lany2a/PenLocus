@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- pywebview generates its API wrapper at runtime. Only the bundled page can load. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src {{scripts}} 'unsafe-eval'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>域笔PenLocus</title>
+<link rel="icon" id="appIcon" type="image/svg+xml" href="{{light}}">
+<style>
+{{components.css}}
+{{editor.css}}
+</style></head>
+<body id="desk" data-pv data-theme="light">
+<header class="top">
+ <div class="line">
+ <img class="logo" id="appLogo" alt="" width="36" height="36" src="{{light}}" data-dark="{{dark}}">
+ <strong class="brand">域笔<span>PenLocus</span></strong><i class="sep"></i>
+ <div class="fileActions"><button id="importBtn" class="pv-button" data-pv-tip="导入 PDF 底稿 · Ctrl O"><i data-icon="doc"></i>导入 PDF</button><button id="projectBtn" class="pv-button" data-pv-tip="打开 .plx · Ctrl Shift O"><i data-icon="folder"></i>打开工程</button></div>
+ <button id="files" class="pv-button quiet" data-pv-tip="文件"><span id="fileName">空白 A4</span><i data-icon="down"></i></button>
+ <small id="dirty" class="pv-muted secondary"></small>
+ </div>
+ <div class="line">
+ <div class="cluster" id="history"></div><i class="sep"></i>
+ <div class="cluster" id="preferences"></div>
+ <button id="save" class="pv-button" data-pv-tip="保存工程 · Ctrl S"><i data-icon="save"></i><span class="txt">保存</span></button>
+ <button id="preview" class="pv-button"></button>
+ <button id="export" class="pv-button solid" aria-label="导出">导出<i data-icon="down"></i></button>
+ <div id="windowControls" role="group" aria-label="窗口控制"></div>
+ </div>
+</header>
+<main class="main">
+ <aside class="pv-panel rail" id="rail">
+ <div class="pv-heading"><h2>页面</h2><span class="pv-tag" id="count">3</span></div>
+ <div class="pages pv-well scroll" id="pages"></div>
+ </aside>
+ <section class="workspace pv-panel">
+ <div class="tools line between">
+ <div class="line" id="leftTools"><div id="originTools"></div><div class="group" id="modes"></div></div>
+ <div class="line" id="rightTools"><div class="cluster" id="scale"></div></div>
+ </div>
+ <div id="viewport" tabindex="0" aria-label="纸张画布"><div id="sheet"></div></div>
+ <footer class="foot line between"><span class="pv-muted paperSize">A4 · 210 × 297 mm</span><div class="cluster" id="pager"><input class="pv-input" aria-label="跳转页码" id="page" inputmode="numeric" value="1"><span id="total" class="pv-muted"> / 1</span></div><span class="pv-muted" id="info"></span></footer>
+ </section>
+ <aside class="pv-panel inspect" id="inspect">
+ <div class="pv-heading"><h2 id="title"></h2><div class="cluster" id="actions"></div></div>
+ <div class="content scroll" id="content"></div>
+ </aside>
+</main>
+<div id="toast" role="status" hidden></div><div id="print"></div>
+
+<script>{{components.js}}</script>
+<script>{{editor.js}}</script>
+<script>{{desktop.js}}</script>
+<script>{{tips.js}}</script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+域笔PenLocus
+Copyright (C) 2026 域笔PenLocus contributors
+
+本发布包的原创程序、测试和项目说明采用 GNU Affero General Public License
+version 3 only（AGPL-3.0-only），无任何担保。许可全文见 LICENSE。
+
+署名保留条款（AGPLv3 第 7 条 b 项）
+
+分发包含本项目原创材料的软件或修改版时，须在这些材料或包含它们的作品所显示的
+适当法律声明中保留作者署名“域笔PenLocus”。该要求同样适用于商业分发。
+可在随软件提供的法律声明中保留本文件。无需在普通输出文档或指令中加入署名，
+仅内部运行也无需额外展示署名。署名不免除 AGPLv3 的其他义务。
+
+Attribution under section 7(b) of GNU AGPL version 3
+
+When conveying software containing original PenLocus material, including
+modified versions, preserve the author attribution “域笔PenLocus” in that
+material or in the Appropriate Legal Notices displayed by works containing it.
+This applies to commercial distribution too. No additional attribution is
+required merely for running the software internally or for ordinary output.
+
+第三方材料
+
+PyMuPDF 和 MuPDF 由 Artifex 提供，采用 AGPL 或商业许可。
+https://pymupdf.readthedocs.io/en/latest/about.html#license-and-copyright
+Pillow 采用 MIT-CMU 许可。
+https://github.com/python-pillow/Pillow/blob/main/LICENSE
+Windows 版附带依赖许可，详见 licenses 目录和 THIRD_PARTY.md。
+
+Make Me a Hanzi graphics.txt 源自文鼎字体，适用文鼎公众授权书，
+其原文见 ARPHICPL.TXT。Windows 安装包与便携版内置未经修改的原始数据。第三方许可不受本署名条款替代。
+https://github.com/skishore/makemeahanzi/blob/bddc96d41bef78427ed0e034e9f7e31d71fd1b92/COPYING
