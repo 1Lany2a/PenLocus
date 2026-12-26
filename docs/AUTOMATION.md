@@ -43,7 +43,7 @@ python skills/penlocus/scripts/detect_penlocus.py
 } } } | ConvertTo-Json -Depth 5
 ```
 
-使用 TOML 的客户端可将生成的 command 和 args 放在 `[mcp_servers.penlocus]` 下。源码模式使用虚拟环境的 Python，工作目录设为源码根目录，参数依次为 `-m`、`paperink.mcp`、`--workspace` 和底稿目录绝对路径。客户端负责启动和关闭服务，工具列表应有 16 项。可把 [penlocus Skill](../skills/penlocus/SKILL.md) 所在目录放入客户端支持的技能目录。
+使用 TOML 的客户端可将生成的 command 和 args 放在 `[mcp_servers.penlocus]` 下。源码模式使用虚拟环境的 Python，工作目录设为源码根目录，参数依次为 `-m`、`paperink.mcp`、`--workspace` 和底稿目录绝对路径。客户端负责启动和关闭服务，1.1.0 的工具列表有 16 项，1.2.0 源码版有 23 项。可把 [penlocus Skill](../skills/penlocus/SKILL.md) 所在目录放入客户端支持的技能目录。
 
 可以用下面的请求测试连接。
 
@@ -54,15 +54,27 @@ python skills/penlocus/scripts/detect_penlocus.py
 | 工具 | 作用 |
 | --- | --- |
 | create_project、open_project、save_project | 从 PDF 建档、检查已有工程、另存副本 |
+| create_blank、set_paper_size | 新建配套空白 PDF 与 PLX，或调整指定页纸张并清除此页原点 |
 | get_document_info、render_page | 读取页面尺寸和参数、查看底稿 |
+| import_font、render_font | 导入指定的本地字体、查看最多 16 字的真实轨迹 PNG |
 | list_fonts、check_glyphs | 查看字体键和可用字形，建议指定 project |
 | list_blocks、add_block、update_block、delete_block | 读取与修改书写区，按 block_id 定位已有区域 |
+| format_selection、set_blocks_locked | 修改局部字符样式、批量锁定或解锁同页书写区 |
 | render_preview、validate_layout | 查看叠加图、检查每个区域的缺字和溢出 |
 | set_origin | 将建议原点写入新工程，保留人工确认环节 |
+| set_export_options | 保存弓形书写、落笔 Z、回程或单点停留设置 |
 | export_ink_pdf、export_gcode | 输出单页墨迹或经用户核对的单页指令 |
 
-- 文件均为工作目录内的普通文件名，禁止嵌套路径和覆盖。每次显式指定输入工程，修改时传新的 output，下一次用新文件名。正文变化会清除该块局部格式。一个工作目录只放本次允许 Agent 读取的 PDF 和工程。客户端可能把文件内容和预览发给模型，请自行核对其数据政策。
+- 文件均为工作目录内的普通文件名，禁止嵌套路径和覆盖。每次显式指定输入工程，修改时传新的 output，下一次用新文件名。正文变化会清除该块局部格式。工作目录只放本次允许 Agent 读取的底稿、工程和待导入字体。客户端可能把文件内容和预览发给模型，请自行核对其数据政策。
 - 工具名和参数用下划线，CLI 对应连字符。CLI 中必填的工程或底稿紧跟子命令，其余参数使用选项。页码从 1 开始，open_project 和 save_project 默认使用工程记忆页，其余分页工具默认第 1 页。表格位置单位为 mm，从页面左上角量起。图像换算示例见 Skill。
 - MCP 渲染时不传 output 会直接返回 PNG 图片及尺寸，传入则保存 PNG。CLI 渲染必须指定 output。红框表示缺字或溢出，十字定位原点。预览不验证表格语义或实机位置。
-- 调用 `update_block` 时可传入 `{"project":"review.plx","block_id":"fill-001","font_size_mm":7,"output":"small.plx"}`。支持字号、字间距、行距、对齐、字体键、随机手写开关与强度。设置范围请查看工具定义。
+- 调用 `update_block` 时可传入 `{"project":"review.plx","block_id":"fill-001","font_size_mm":7,"output":"small.plx"}`。支持字号、字间距、行距、对齐、字体键、随机笔迹及涂改参数。设置范围请查看工具定义。
 - 导出指令前先在桌面端核对实际笔轴设置并保存，检查上位机和设备方向。执行 `export_gcode` 会重新排版、生成并虚拟回放，最后由 Windows 本机用户核对原点和出码参数。无法弹窗时请在桌面端完成导出。全程不连接设备。
+
+## 1.2.0 新功能
+
+- 纸张可用 preset 指定 A3、A4、A5、A6、B4、B5、B5-JIS、B6、Letter 或 Legal，也可传 6–2000 mm 的 width_mm 和 height_mm。修改尺寸会拉伸底稿，保留书写区毫米位置和字号。需要重新标定该页原点。
+- Windows 桌面、CLI 和 MCP 共用当前用户的域笔字体库。import_font 会从工作目录读取指定字体，在本机字体库中持久保存副本。只导入你信任的文件。已运行的其他进程可重启后读取。字体库和工程分开保存，换电脑要导入同一份字体文件。list_fonts 可查看字体名、键、字数和 outline 标志。TTF 与 OTF 沿轮廓走笔。
+- format_selection 的 start 和 end 按字符计数，从 0 开始，含起点不含终点。set_blocks_locked 接收 block_ids 数组和 locked 布尔值。锁定后不能改动、移动或删除书写区。
+- 手写模拟参数见[定位与排版](../skills/penlocus/references/typography.md)。涂改默认关闭，会占用额外空间。set_export_options 可保存 serpentine，export_gcode 可单次覆盖书写顺序，保留人工确认。
+- 参见 [CLI 命令示例](../skills/penlocus/references/cli.md) 和 [MCP 参数示例](../skills/penlocus/references/mcp.md)。

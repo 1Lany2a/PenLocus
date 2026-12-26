@@ -57,6 +57,10 @@ def _strokes(lines):
 def read_medians(path):
     with path.open("rb") as stream:
         data = stream.read(SIZE + 1)
+    return decode_medians(data)
+
+
+def decode_medians(data):
     _verify(data)
     return SHA256, _catalog("make-me-a-hanzi", "文鼎楷体中线", _strokes(data.splitlines()))
 

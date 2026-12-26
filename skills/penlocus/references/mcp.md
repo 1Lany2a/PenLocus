@@ -4,7 +4,7 @@
 
 - create_project 接收 pdf 和 output。open_project 接收 project，默认打开记忆页。get_document_info 查看 sizes_mm、origins 和 options。工具没有隐式当前工程，每次传文件名。页码从 1 开始。
 - render_page 和 render_preview 不传 output 时直接返回 PNG 与尺寸。若客户端无法显示图片，可传新的 PNG 文件名，再用受许可的图片查看工具打开。
-- list_fonts 和 check_glyphs 指定 project 可核对对应字库。list_blocks 返回块 ID。add_block 传 text、x_mm、y_mm、width_mm、height_mm。update_block 和 delete_block 按 block_id 定位。save_project 另存副本。所有写入都要传 output。
+- list_fonts 和 check_glyphs 指定 project 可核对对应字库。list_blocks 返回块 ID。add_block 传 text、x_mm、y_mm、width_mm、height_mm。update_block 和 delete_block 按 block_id 定位。save_project 另存副本。编辑工程要传 output，导入字体直接返回 font_key。
 - validate_layout 查看每页结果。set_origin 使用页面坐标 x_mm、y_mm。export_ink_pdf、export_gcode 各处理一页。
 - 响应中 isError 为真时检查原因，不切换输入工程。成功写出 PLX 后仍需检查 valid。
 
@@ -15,3 +15,17 @@
 ```
 
 下一次用 adjusted.plx 做预览。
+
+## 1.2.0 工具
+
+- create_blank 传 output 会同时创建同名 PDF。set_paper_size 另传 project 和 page。两者可传 preset（如 A4、B5、B5-JIS），或一起传 width_mm 和 height_mm。横向用 landscape=true。
+- import_font 只传 font_file。它会在用户的域笔字体库中保存副本，原文件保持不变。render_font 传 font_key，可选 text（最多 16 字）、project、output。省略 output 直接查看 PNG。
+- format_selection 传 project、output、block_id、start、end 和要变更的 font_key、font_size_mm 或 letter_spacing_mm。按 Unicode 字符从 0 开始，含 start 不含 end。前两个字用 0 和 2。
+- set_blocks_locked 传 project、output、同页 block_ids 数组及 locked 布尔值。锁定、修改和解锁各自独立。
+- set_export_options 传 project、output 和需调整的参数。export_gcode 另可传 serpentine，仅改变本次导出。
+
+例如在同一页把已核对的两个书写区一起锁定，可调用 set_blocks_locked。
+
+```json
+{"project":"adjusted.plx","block_ids":["fill-001","fill-002"],"locked":true,"output":"locked.plx"}
+```

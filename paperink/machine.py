@@ -93,7 +93,7 @@ def _dot_dwell(ms: int) -> str:
 def build_grbl_job(doc: Document, page_number: int, *, feed_mm_min=DEFAULT_FEED,
                    pen_up_mm=DEFAULT_UP, pen_down_mm=DEFAULT_DOWN,
                    x_bounds=None, y_bounds=None, return_to_start=False,
-                   dot_dwell_ms=None) -> dict:
+                   dot_dwell_ms=None, serpentine=False) -> dict:
     """Build a GRBL-relative single-page pen job for the historical setup.
 
     XY travels in G91 incremental mode from the operator-aligned nib position.
@@ -106,7 +106,9 @@ def build_grbl_job(doc: Document, page_number: int, *, feed_mm_min=DEFAULT_FEED,
     relative XY return to the origin of the first travel, not machine zero.
     """
     doc._check_page(page_number)
-    plan = doc.machine_plan(page_number)
+    if type(serpentine) is not bool:
+        raise PaperInkError("弓形书写开关无效")
+    plan = doc.machine_plan(page_number, serpentine=True) if serpentine else doc.machine_plan(page_number)
     if plan["status"] != "review_only":
         raise PaperInkError("不能生成 G-code：" + "；".join(plan["blockers"]))
     if isinstance(feed_mm_min, bool) or not isinstance(feed_mm_min, int) or not 1 <= feed_mm_min <= 100000:
@@ -225,7 +227,7 @@ def build_grbl_job(doc: Document, page_number: int, *, feed_mm_min=DEFAULT_FEED,
         "displacement_bounds_mm_optional": None if not limits else {"x": limits.get("x"), "y": limits.get("y"), "basis": "operator_declared_not_hardware_measurement"},
         "motion_mode_xy": "G91", "motion_mode_z": "G90", "relative_to": "operator_aligned_nib_at_start",
         "final_position_in_origin_frame_mm": [emitted_x_ticks / 1000, emitted_y_ticks / 1000], "returns_to_global_zero": False,
-        "returns_to_start": return_enabled, "return_travel": ({"from_xy_mm": before_return, "to_xy_mm": [emitted_x_ticks / 1000, emitted_y_ticks / 1000], "after_raise_to_z_mm": up} if return_enabled else None),
+        "serpentine": serpentine, "returns_to_start": return_enabled, "return_travel": ({"from_xy_mm": before_return, "to_xy_mm": [emitted_x_ticks / 1000, emitted_y_ticks / 1000], "after_raise_to_z_mm": up} if return_enabled else None),
         "parameter_source": "paperink_export_options_not_measured_pressure",
         "feed_mm_min": feed_mm_min, "pen_up_mm": up, "pen_down_mm": down,
         "strokes": len(sections), "pen_down_points": sum(len(s["work_points_mm"]) for s in plan["pen_down_strokes"]),

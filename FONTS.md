@@ -9,7 +9,7 @@
 | [小赖字体](https://github.com/lxgw/kose-font) | 较随意的手写风格，适合便签与短文 | [OFL 1.1](https://github.com/lxgw/kose-font/blob/master/OFL.txt) |
 | [芫荽](https://github.com/ButTaiwan/iansui) | 偏台湾繁体书写习惯，适合繁体底稿 | [OFL 1.1](https://github.com/ButTaiwan/iansui/blob/main/OFL.txt) |
 
-后三款可免费用于商业排版。可在其他排版软件中制作底稿再导出 PDF，域笔目前不能直接将这些轮廓字体转换为单线轨迹。分发字体文件须保留版权和许可声明，不得单独售卖字体，修改时请核对保留字体名和上游附加许可。详见 [OFL 官方问答](https://openfontlicense.org/ofl-faq/)。
+后三款可免费用于商业排版。新版桌面源码可通过「字体库」导入 TTF、OTF，写字机会沿字形轮廓走笔，无法自动提取单线笔顺。分发字体文件须保留版权和许可声明，不得单独售卖字体，修改时请核对保留字体名和上游附加许可。详见 [OFL 官方问答](https://openfontlicense.org/ofl-faq/)。
 
 ## 内置笔画数据
 

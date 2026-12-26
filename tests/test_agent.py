@@ -26,7 +26,7 @@ class AgentTests(unittest.TestCase):
             for _ in range(2):
                 doc.new_page()
             doc.save(self.folder / "form.pdf")
-        self.ws = Workspace(self.folder)
+        self.ws = Workspace(self.folder, self.folder / "library")
         with patch.object(core, "FONTS_DEFAULT", self.folder / "empty.json"):
             self.ws.catalog = core.GlyphCatalog(core.FONTS_DEFAULT)
         self.call("create_project", pdf="form.pdf", output="a.plx")
@@ -136,6 +136,84 @@ class AgentTests(unittest.TestCase):
         located = subprocess.run(command, check=True, capture_output=True, timeout=10)
         self.assertEqual(json.loads(located.stdout),
                          {k: str((self.folder / f"penlocus-{k}.exe").resolve()) for k in ("cli", "mcp")})
+
+    def test_blank_resize_and_origin_invalidation(self):
+        created = self.call("create_blank", output="sheet.plx", preset="B5-JIS", landscape=True)
+        self.assertEqual(created["size_mm"], [257, 182])
+        self.assertTrue((self.folder / created["pdf"]).is_file())
+        self.assertEqual(self.call("open_project", project="sheet.plx")["size_mm"], [257, 182])
+        self.call("set_origin", project="b.plx", page=2, x_mm=10, y_mm=10, output="marked.plx")
+        for args in [dict(preset="A5", width_mm=10), dict(width_mm=90), dict(width_mm=50, height_mm=50)]:
+            with self.assertRaises(core.PaperInkError):
+                self.call("set_paper_size", project="marked.plx", page=2, output="bad.plx", **args)
+        updated = self.call("set_paper_size", project="marked.plx", page=2, output="small.plx",
+                            width_mm=110, height_mm=140)
+        self.assertIsNone(updated["origin"])
+        original = self.call("get_document_info", project="marked.plx")
+        info = self.call("get_document_info", project="small.plx")
+        self.assertEqual(info["sizes_mm"], [original["sizes_mm"][0], [110, 140]])
+        self.assertEqual(original["origins"][1]["status"], "suggested")
+        self.assertEqual(self.call("open_project", project="small.plx")["blocks"][0]["x_mm"], 20)
+        (self.folder / "used.pdf").write_bytes(b"keep")
+        with self.assertRaises(core.PaperInkError):
+            self.call("create_blank", output="used.plx")
+        self.assertFalse((self.folder / "used.plx").exists())
+
+    def test_locks_and_partial_format(self):
+        self.call("add_block", project="b.plx", output="c.plx", text="一二", page=2,
+                  **{**self.rect, "y_mm": 80})
+        ids = ["fill-001", "fill-002"]
+        self.call("set_blocks_locked", project="c.plx", output="locked.plx", block_ids=ids, locked=True)
+        self.assertTrue(all(b["locked"] for b in self.call("open_project", project="locked.plx")["blocks"]))
+        for tool, args in [("delete_block", {}), ("update_block", dict(random_correction=True)),
+                           ("format_selection", dict(start=0, end=1, font_size_mm=6))]:
+            with self.assertRaisesRegex(core.PaperInkError, "锁定"):
+                self.call(tool, project="locked.plx", block_id=ids[0], output="bad.plx", **args)
+        self.call("set_blocks_locked", project="locked.plx", output="open.plx", block_ids=ids, locked=False)
+        self.call("update_block", project="open.plx", block_id=ids[0], text="😀一二", output="emoji.plx")
+        self.call("format_selection", project="emoji.plx", output="styled.plx", block_id=ids[0],
+                  start=1, end=2, font_size_mm=7, letter_spacing_mm=.5)
+        block = self.call("open_project", project="styled.plx")["blocks"][0]
+        self.assertEqual(block["runs"], {"2": {"size": 7, "gap": .5}})
+
+    def test_simulation_and_export_settings(self):
+        self.call("update_block", project="b.plx", block_id="fill-001", output="var.plx",
+                  random_strength=23, variation_height=34, variation_seed=75, correction_seed=78,
+                  random_correction=True, correction_rate=50, pair_chance=0, rewrite_gap_mm=.4)
+        self.call("update_block", project="var.plx", block_id="fill-001", output="sim.plx",
+                  strike_height=52, correction_strength=25)
+        block, = self.call("open_project", project="sim.plx")["blocks"]
+        self.assertEqual((block["variation_height"], block["variation_width"], block["variation_seed"]), (34, 23, 75))
+        self.assertEqual(block["simulation"], dict(correct=True, seed=78, rate=50, strength=25,
+                                                    height=52, pair=0, gap=.4))
+        opts = self.call("set_export_options", project="sim.plx", output="opt.plx", serpentine=True,
+                         pen_down_mm=2, return_to_start=True, dot_dwell_ms=50)
+        self.assertEqual(opts["options"], self.call("get_document_info", project="opt.plx")["options"])
+        self.call("set_origin", project="opt.plx", page=2, output="origin.plx", x_mm=10, y_mm=10)
+        with patch("paperink.agent.confirm", return_value=False) as prompt:
+            for flag in ({}, {"serpentine": False}):
+                with self.assertRaisesRegex(core.PaperInkError, "未获"):
+                    self.call("export_gcode", project="origin.plx", page=2, output="no.gcode", **flag)
+                self.assertEqual("弓形" in prompt.call_args.args[0], not flag)
+        self.assertFalse((self.folder / "no.gcode").exists())
+        self.assertTrue(self.call("get_document_info", project="origin.plx")["options"]["serpentine"])
+
+    def test_shared_font_preview_and_project(self):
+        (self.folder / "type.ttf").write_bytes(pymupdf.Font("china-s").buffer)
+        with self.assertRaises(core.PaperInkError):
+            self.call("import_font", font_file="../type.ttf")
+        key = self.call("import_font", font_file="type.ttf")["font_key"]
+        font = self.call("list_fonts", project="a.plx")["fonts"][-1]
+        self.assertTrue(font["outline"] and font["imported"])
+        self.assertEqual(font["key"], key)
+        self.assertEqual(self.call("check_glyphs", font_key=key, text="山水")["missing"], [])
+        self.assertTrue(self.call("render_font", font_key=key, text="山水")["png"].startswith(b"\x89PNG"))
+        self.call("update_block", project="b.plx", block_id="fill-001", output="local.plx",
+                  text="山水", font_key=key)
+        with patch.object(core, "FONTS_DEFAULT", self.folder / "empty.json"):
+            session = Session(core.GlyphCatalog(), lambda *args: self.folder / "local.plx", self.folder / "library")
+            opened = session.open("open")
+        self.assertEqual(opened["pages"][1][0]["font"], 1)
 
     def test_stdio_discovery(self):
         messages = [

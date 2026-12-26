@@ -16,8 +16,8 @@
  <div class="line">
  <img class="logo" id="appLogo" alt="" width="36" height="36" src="{{light}}" data-dark="{{dark}}">
  <strong class="brand">域笔<span>PenLocus</span></strong><i class="sep"></i>
- <div class="fileActions"><button id="importBtn" class="pv-button" data-pv-tip="导入 PDF 底稿 · Ctrl O"><i data-icon="doc"></i>导入 PDF</button><button id="projectBtn" class="pv-button" data-pv-tip="打开 .plx · Ctrl Shift O"><i data-icon="folder"></i>打开工程</button></div>
- <button id="files" class="pv-button quiet" data-pv-tip="文件"><span id="fileName">空白 A4</span><i data-icon="down"></i></button>
+ <div class="fileActions"><button id="importBtn" class="pv-button" data-pv-tip="导入 PDF 底稿 · Ctrl O"><i data-icon="doc"></i>导入 PDF</button><button id="projectBtn" class="pv-button" data-pv-tip="打开 .plx · Ctrl Shift O"><i data-icon="folder"></i>打开工程</button><button id="libraryBtn" class="pv-button" aria-label="字体库"><i data-icon="type"></i>字体库</button></div>
+ <button id="files" class="pv-button quiet" data-pv-tip="文件"><span id="fileName">空白底稿</span><i data-icon="down"></i></button>
  <small id="dirty" class="pv-muted secondary"></small>
  </div>
  <div class="line">
@@ -39,8 +39,8 @@
  <div class="line" id="leftTools"><div id="originTools"></div><div class="group" id="modes"></div></div>
  <div class="line" id="rightTools"><div class="cluster" id="scale"></div></div>
  </div>
- <div id="viewport" tabindex="0" aria-label="纸张画布"><div id="sheet"></div></div>
- <footer class="foot line between"><span class="pv-muted paperSize">A4 · 210 × 297 mm</span><div class="cluster" id="pager"><input class="pv-input" aria-label="跳转页码" id="page" inputmode="numeric" value="1"><span id="total" class="pv-muted"> / 1</span></div><span class="pv-muted" id="info"></span></footer>
+ <div id="viewport" tabindex="0" aria-label="纸张画布"><div id="sheet"></div><div role="alert" id="canvasWarning"></div></div>
+ <footer class="foot line between"><div class="line paperInfo pv-muted"><span id="originPos"></span><span class="paperSize">A4 · 210 × 297 mm</span></div><div class="cluster" id="pager"><input class="pv-input" aria-label="跳转页码" id="page" inputmode="numeric" value="1"><span id="total" class="pv-muted"> / 1</span></div><span class="pv-muted" id="info"></span></footer>
  </section>
  <aside class="pv-panel inspect" id="inspect">
  <div class="pv-heading"><h2 id="title"></h2><div class="cluster" id="actions"></div></div>
