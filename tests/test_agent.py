@@ -215,6 +215,53 @@ class AgentTests(unittest.TestCase):
             opened = session.open("open")
         self.assertEqual(opened["pages"][1][0]["font"], 1)
 
+    def run_stdio(self, lines):
+        proc = subprocess.run([sys.executable, "-B", "-m", "paperink.mcp", "--workspace", str(self.folder)],
+                              input=("\n".join(lines) + "\n").encode(), capture_output=True, check=True, timeout=30)
+        return [json.loads(line) for line in proc.stdout.splitlines()]
+
+    def test_invalid_ids_do_not_dispatch_or_stop_stdio(self):
+        ids = ["1e999", "-1e999", "NaN", "Infinity", r'"\ud800"', r'"\udfff"',
+               "true", "false", "null", "[]", "{}", "1.5"]
+        bad_call = ('{"jsonrpc":"2.0","id":%s,"method":"tools/call","params":'
+                    '{"name":"create_blank","arguments":{"output":"unexpected.plx"}}}')
+        lines = ['{"jsonrpc":"2.0","id":1,"method":"initialize"}',
+                 '{"jsonrpc":"2.0","method":"notifications/initialized"}']
+        lines.extend(bad_call % value for value in ids)
+        lines.extend(['{"jsonrpc":"2.0","id":3,"method":"ping"}',
+                      r'{"jsonrpc":"2.0","id":"测试\ud83d\udcdd","method":"ping"}',
+                      '{"jsonrpc":"2.0","id":0,"method":"tools/list"}'])
+        init, *errors, ping, unicode_ping, discovery = self.run_stdio(lines)
+        self.assertIn("result", init)
+        self.assertEqual(len(errors), len(ids))
+        for reply in errors:
+            self.assertIsNone(reply["id"])
+            self.assertEqual(reply["error"]["code"], -32600)
+        self.assertEqual(ping, dict(jsonrpc="2.0", id=3, result={}))
+        self.assertEqual(unicode_ping, dict(jsonrpc="2.0", id="测试📝", result={}))
+        self.assertEqual(discovery["id"], 0)
+        self.assertEqual(len(discovery["result"]["tools"]), len(TOOLS))
+        self.assertFalse((self.folder / "unexpected.plx").exists())
+        self.assertFalse((self.folder / "unexpected.pdf").exists())
+
+    def test_unencodable_result_isolated_to_one_reply(self):
+        import io
+        from paperink.cli import serve
+
+        lines = (b'{"jsonrpc":"2.0","id":1,"method":"initialize"}\n'
+                 b'{"jsonrpc":"2.0","id":"bad","method":"tools/call","params":{"name":"list_fonts"}}\n'
+                 b'{"jsonrpc":"2.0","id":3,"method":"ping"}\n')
+        output = io.BytesIO()
+        with patch("sys.stdin") as stdin, patch("sys.stdout") as stdout, \
+                patch.object(self.ws, "call", return_value={"name": "\ud800"}):
+            stdin.buffer = io.BytesIO(lines)
+            stdout.buffer = output
+            serve(self.ws)
+        _, error, ping = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(error["id"], "bad")
+        self.assertEqual(error["error"]["code"], -32603)
+        self.assertEqual(ping, dict(jsonrpc="2.0", id=3, result={}))
+
     def test_stdio_discovery(self):
         messages = [
             dict(id=1, method="initialize", params={"protocolVersion": "2025-06-18"}),
@@ -223,10 +270,7 @@ class AgentTests(unittest.TestCase):
             dict(id=3, method="tools/call", params={"name": "save_project",
                                                    "arguments": {"project": "../bad.plx"}}),
         ]
-        data = "".join(json.dumps(dict(jsonrpc="2.0", **msg))+"\n" for msg in messages)
-        proc = subprocess.run([sys.executable, "-B", "-m", "paperink.mcp", "--workspace", str(self.folder)],
-                              input=data.encode(), capture_output=True, check=True, timeout=30)
-        init, tools, invalid = map(json.loads, proc.stdout.splitlines())
+        init, tools, invalid = self.run_stdio([json.dumps(dict(jsonrpc="2.0", **msg)) for msg in messages])
         self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual({t["name"] for t in tools["result"]["tools"]}, set(TOOLS))
         self.assertTrue(invalid["result"]["isError"])

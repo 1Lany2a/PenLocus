@@ -39,6 +39,28 @@ def tool_result(workspace, params):
         return dict(isError=True, content=[dict(type="text", text=failure(error))])
 
 
+def valid_request_id(value):
+    # MCP accepts integers and strings. bool is an int subclass in Python.
+    if type(value) is int:
+        return True
+    if not isinstance(value, str):
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def response_bytes(packet):
+    try:
+        return (encode(packet) + "\n").encode("utf-8")
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        # Only echo an already validated ID, never the failing result or exception.
+        error = dict(code=-32603, message="Internal error")
+        return (encode(dict(jsonrpc="2.0", id=packet["id"], error=error)) + "\n").encode("utf-8")
+
+
 def serve(workspace):
     initialized = False
     for line in sys.stdin.buffer:
@@ -49,6 +71,8 @@ def serve(workspace):
                 packet["error"] = dict(code=-32600, message="Invalid request")
             elif "id" not in msg:
                 continue
+            elif not valid_request_id(msg["id"]):
+                packet["error"] = dict(code=-32600, message="Invalid request id")
             else:
                 packet["id"] = msg["id"]
                 method = msg["method"]
@@ -76,7 +100,7 @@ def serve(workspace):
                     packet["error"] = dict(code=-32601, message="Method not found")
         except (ValueError, RecursionError):
             packet["error"] = dict(code=-32700, message="Parse error")
-        sys.stdout.buffer.write((encode(packet) + "\n").encode("utf8"))
+        sys.stdout.buffer.write(response_bytes(packet))
         sys.stdout.buffer.flush()
 
 
