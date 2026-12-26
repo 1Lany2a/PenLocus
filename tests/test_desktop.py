@@ -36,6 +36,67 @@ class DesktopTests(TestCase):
     def layout(self):
         return self.session.execute("layout", dict(self.state, blocks=[self.block]))[0]
 
+    def local_session(self, face):
+        with patch.object(core, "FONTS_DEFAULT", self.root / "demo.json"):
+            catalog = core.GlyphCatalog()
+        return Session(catalog, lambda ext, name=None: face if ext == "font" else self.root / ("local." + ext),
+                       self.root / "fonts")
+
+    def test_font_import_preview_export_and_reopen(self):
+        face = self.root / "sample.ttf"
+        face.write_bytes(pymupdf.Font("china-s").buffer)
+        self.session = self.local_session(face)
+        self.session.open("blank")
+        before = self.layout()
+        names = self.call("importFont")
+        self.assertEqual(len(names), 2)
+        self.assertIn("轮廓", names[-1])
+        self.assertEqual(before, self.layout())
+        sample = self.session.execute("fontSample", dict(self.state, font=1, text="春风"))
+        self.assertTrue(sample["path"])
+        self.assertFalse(sample["missing"])
+        self.block.update(text="春风一二", font=1, runs={"2": {"font": 0}})
+        expected = self.layout()
+        self.assertFalse(expected["missing"])
+        self.assertFalse(expected["overflow"])
+        self.call("save")
+        self.call("review")
+        self.call("gcode")
+        self.assertTrue((self.root / "local.gcode").is_file())
+        with self.assertRaisesRegex(core.PaperInkError, "缺少本地字体"):
+            core.Document.load_project(self.root / "local.plx", None, self.catalog)
+        self.session = self.local_session(None)
+        self.state = dict(self.call("open"), page=1)
+        self.block = self.state["pages"][0][0]
+        self.assertEqual(expected, self.layout())
+        self.assertEqual(self.state["fonts"], names)
+
+    def test_stroke_font_and_rejected_imports(self):
+        import gzip
+        from paperink.open_strokes import demo_catalog
+        face = self.root / "sample.json.gz"
+        raw = demo_catalog()
+        raw["fonts"][0]["name"] = "测试笔画"
+        face.write_bytes(gzip.compress(json.dumps(raw).encode()))
+        self.session = self.local_session(face)
+        self.session.open("blank")
+        self.assertEqual(self.call("importFont")[-1], "测试笔画")
+        sample = self.session.execute("fontSample", dict(self.state, font=1, text="一风"))
+        self.assertEqual(sample["missing"], "风")
+        self.assertTrue(sample["path"])
+        with self.assertRaisesRegex(core.PaperInkError, "已在"):
+            self.call("importFont")
+        bad = self.root / "broken.ttf"
+        bad.write_bytes(b"not a font")
+        self.session.pick = lambda ext: bad
+        with self.assertRaises(core.PaperInkError):
+            self.call("importFont")
+        self.assertEqual(len(list((self.root / "fonts").iterdir())), 1)
+        self.assertEqual(len(self.session.keys), 2)
+        self.session.pick = lambda ext: None
+        self.assertIsNone(self.call("importFont"))
+        self.assertEqual(self.local_session(None).open("blank")["fonts"][-1], "测试笔画")
+
     def test_rich_roundtrip(self):
         initial = self.layout()
         self.block.update(runs={"0": {"gap": 2}, "2": {"size": 10, "font": 0}})
@@ -97,6 +158,184 @@ class DesktopTests(TestCase):
         self.block.update(runs={}, x=-20)
         with self.assertRaises(core.PaperInkError):
             self.layout()
+
+    def test_lock_survives_save_and_protects_content(self):
+        initial = self.layout()
+        self.block["locked"] = True
+        self.assertEqual(initial, self.layout())
+        self.call("save")
+        reopened = self.call("open")
+        self.assertTrue(reopened["pages"][0][0]["locked"])
+        doc = self.session.doc
+        item = doc.fills(1)[0]
+        with self.assertRaises(core.PaperInkError):
+            doc.update_fill(item.id, text="三")
+        with self.assertRaises(core.PaperInkError):
+            doc.remove_fill(item.id)
+        self.assertEqual(item.text, self.block["text"])
+        with self.assertRaises(core.PaperInkError):
+            self.session.item(1, dict(self.block, locked=1))
+
+    def test_real_paper_roundtrip_and_export(self):
+        original = self.session.doc.page_sizes_mm[0][:]
+        self.call("review")
+        self.state["sizes"][0] = [300, 180]
+        with self.assertRaises(core.PaperInkError):
+            self.call("gcode")
+        self.block["x"] = 130
+        self.state["anchors"][0]["x"] = 225
+        self.assertFalse(self.layout()["overflow"])
+        self.call("save")
+        self.assertEqual(self.session.doc.page_sizes_mm[0], original)
+        project = self.root / "output.plx"
+        meta = json.loads(project.read_text("utf-8"))
+        self.assertEqual(meta["schema"], core.PAPER_SCHEMA)
+        self.assertEqual(meta["pdf_page_sizes_mm"], [original])
+        self.state = dict(self.call("open"), page=1)
+        self.assertEqual(self.state["sizes"], [[300, 180]])
+        self.assertEqual(self.state["anchors"][0]["x"], 225)
+        self.session.pick = lambda ext, name=None: self.root / ("resized." + ext)
+        self.call("pdf")
+        with pymupdf.open(self.root / "resized.pdf") as pdf:
+            self.assertAlmostEqual(pdf[0].rect.width * 25.4 / 72, 300, places=3)
+            self.assertAlmostEqual(pdf[0].rect.height * 25.4 / 72, 180, places=3)
+        self.assertEqual(self.call("review")["strokes"], 8)
+        self.call("gcode")
+        self.assertTrue((self.root / "resized.gcode").is_file())
+        meta["pdf_page_sizes_mm"] = [[300, 180]]
+        invalid = self.root / "invalid.plx"
+        invalid.write_text(json.dumps(meta), encoding="utf-8")
+        with self.assertRaises(core.PaperInkError):
+            core.Document.load_project(invalid, None, self.catalog)
+
+    def test_paper_limits_and_custom_blank(self):
+        for size in ([0, 30], [6, 2001], [True, 90], [100], [float("nan"), 180]):
+            with self.assertRaises(core.PaperInkError):
+                self.session.execute("blank", dict(size=size))
+        self.state["sizes"] = [[100, 130]]
+        with self.assertRaises(core.PaperInkError):
+            self.call("save")
+        self.assertFalse((self.root / "output.plx").exists())
+        data = self.session.execute("blank", dict(size=[176.5, 250]))
+        self.assertAlmostEqual(data["sizes"][0][0], 176.5, places=3)
+        self.assertAlmostEqual(data["sizes"][0][1], 250, places=3)
+
+    def test_crossout_is_centered_on_visible_ink(self):
+        from paperink.variation import corrected_strokes
+
+        def glyph(x, top, bottom):
+            return dict(scale=1, origin_mm=[x, 0], bounds_mm=[x, top, x+5, bottom],
+                        strokes_mm=[[[x, top], [x+5, bottom]]])
+
+        for top, bottom in [(4, 6), (1, 5), (3, 3)]:
+            center = (top + bottom) / 2
+            for force in (20, 55, 100):
+                for seed in range(12):
+                    line = corrected_strokes([glyph(9, top, bottom)], 8, seed, dict(strength=force))[-1]
+                    self.assertEqual(line[0][1], center)
+                    self.assertLess(min(y for x, y in line), center)
+                    self.assertGreater(max(y for x, y in line), center)
+                    self.assertAlmostEqual(sum(y for x, y in line) / len(line), center, delta=.08)
+        group = [glyph(18, 4, 6), glyph(26, 1, 5)]
+        for level in (25, 50, 75):
+            line = corrected_strokes(group, 16, 5, dict(height=level, strength=70))[-1]
+            self.assertAlmostEqual(line[0][1], 5 + (level-50) / 100 * 2.055, places=5)
+            self.assertLess(max(y for x, y in line if x >= 12.5), 4.5)
+
+    def test_handwritten_correction_roundtrip(self):
+        self.block.update(random=True, text="一二三十\n三十", simulation={})
+        doc = self.session.snapshot(self.state)
+        plain = doc._layout(doc.fills(1)[0])
+        self.assertTrue(all("variation" in g for g in plain["placements"]))
+        self.block["simulation"].update(correct=True, rate=100, pair=100, height=51, gap=1,
+                                        strength=60, seed=84)
+        self.state["options"]["serpentine"] = True
+        initial = self.layout()
+        self.assertFalse(initial["overflow"])
+        self.assertEqual([len(line["chars"]) for line in initial["lines"]], [4, 2])
+        doc = self.session.snapshot(self.state)
+        glyphs = doc._layout(doc.fills(1)[0])["placements"]
+        self.assertEqual([g.get("correction_count") for g in glyphs], [2, None, 2, None, 2, None])
+        self.assertEqual("".join(g["char"] for g in glyphs), "一二三十三十")
+        self.assertGreater(len(glyphs[0]["strokes_mm"]), len(plain["placements"][0]["strokes_mm"]))
+        # The draft, cross-out gesture and rewrite stay together even in reverse rows.
+        self.assertLess(glyphs[0]["strokes_mm"][0][0][0], glyphs[0]["strokes_mm"][-1][0][0])
+        self.assertEqual(len(doc.preview_paths(1)), 2 * sum(len(g["strokes_mm"]) for g in plain["placements"]) + 3)
+        strike = glyphs[0]["strokes_mm"][-2]  # One stroke follows for the rewritten 一.
+        self.assertGreater(len(strike), 12)
+        self.assertGreater(len({round(y, 2) for _, y in strike}), 8)
+        self.assertTrue(any(a[0] > b[0] for a, b in zip(strike, strike[1:])))
+        self.assertTrue(any(a[0] < b[0] for a, b in zip(strike, strike[1:])))
+        self.assertEqual(doc.machine_plan(1)["pen_down_strokes"], doc.machine_plan(1, serpentine=True)["pen_down_strokes"])
+        self.call("save")
+        state = self.call("open")
+        self.assertEqual(state["pages"][0][0]["simulation"], self.block["simulation"])
+        self.assertTrue(state["options"]["serpentine"])
+        self.state = dict(state, page=1)
+        self.block = self.state["pages"][0][0]
+        self.assertEqual(initial, self.layout())
+        self.session.pick = lambda ext, name=None: self.root / ("simulation." + ext)
+        self.call("pdf")
+        with pymupdf.open(self.root / "simulation.pdf") as pdf:
+            self.assertEqual(len(pdf[0].get_drawings()), len(doc.preview_paths(1)))
+        self.assertEqual(self.call("review")["strokes"], len(doc.preview_paths(1)))
+        self.call("gcode")
+        self.block["simulation"]["seed"] += 1
+        self.assertNotEqual(initial["path"], self.layout()["path"])
+
+    def test_serpentine_preserves_stroke_direction_and_automatic_rows(self):
+        self.block.update(text="一二三十一二", w=17)
+        lines = self.layout()["lines"]
+        self.assertEqual([len(row["chars"]) for row in lines], [2, 2, 2])
+        doc = self.session.snapshot(self.state)
+        normal = doc.machine_plan(1)["pen_down_strokes"]
+        snake = doc.machine_plan(1, serpentine=True)["pen_down_strokes"]
+        self.assertEqual(snake, normal[:3] + normal[6:8] + normal[3:6] + normal[8:])
+        self.call("review")
+        self.state["options"]["serpentine"] = True
+        with self.assertRaises(core.PaperInkError):
+            self.call("gcode")
+        self.assertEqual(self.call("review")["strokes"], len(normal))
+        self.call("gcode")
+        code = (self.root / "output.gcode").read_text("ascii")
+        points = replay_grbl(code)["pen_down_points"]
+        expected = [point for stroke in snake for point in stroke["work_points_mm"]]
+        self.assertEqual(len(points), len(expected))
+        for actual, target in zip(points, expected):
+            for a, b in zip(actual, target):
+                self.assertAlmostEqual(a, b, delta=.00051)
+
+    def test_serpentine_across_boxes_and_mixed_sizes(self):
+        self.block.update(text="一\n三", runs={"2": {"size": 9}}, w=50)
+        self.state["pages"][0].insert(0, dict(self.block, id=2, x=105, text="二\n十"))
+        doc = self.session.snapshot(self.state)
+        strokes = doc.machine_plan(1, serpentine=True)["pen_down_strokes"]
+        self.assertEqual("".join(s["char"] for s in strokes), "一二二十十三三三")
+        self.block["runs"] = {}
+        doc = self.session.snapshot(self.state)
+        strokes = doc.machine_plan(1, serpentine=True)["pen_down_strokes"]
+        self.assertEqual("".join(s["char"] for s in strokes), "一二二十十三三三")
+
+    def test_correction_limits_and_invalid_options(self):
+        self.block.update(text="十", w=10, h=12)
+        plain = self.layout()
+        self.block["simulation"] = dict(correct=True, rate=0)
+        self.assertEqual(self.layout(), plain)
+        self.block["simulation"].update(rate=100, strength=0)
+        self.assertEqual(self.layout(), plain)
+        self.block["simulation"]["strength"] = 55
+        self.assertTrue(self.layout()["overflow"])
+        with self.assertRaises(core.PaperInkError):
+            self.call("review")
+        for bad in ({"rate": -1}, {"correct": 1}, {"seed": True}, {"height": 80},
+                    {"gap": 6}, {"pair": 101}, {"strength": float("nan")}, {"other": 1}):
+            self.block["simulation"] = bad
+            with self.assertRaises(core.PaperInkError):
+                self.layout()
+        self.block["simulation"] = {}
+        self.state["options"]["serpentine"] = 1
+        with self.assertRaises(core.PaperInkError):
+            self.call("review")
 
     def test_utf16_and_paragraphs(self):
         self.block.update(text="😀一\n二", runs={"2": {"size": 9}}, paras={"0": {"line": 20}, "4": {"align": "end"}})

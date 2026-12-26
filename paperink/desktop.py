@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .core import (Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    FONTS_DEFAULT, _finite, digest_bytes, digest_obj, preferred_font_asset)
+from .font_library import EXTENSIONS, FontLibrary, sample
 from .machine import build_grbl_job, write_grbl_job
 from .preview import export_ink_pdf
 from .replay import compare_grbl_job, replay_grbl
@@ -84,7 +85,9 @@ def ink_data(layout):
 class Session:
     """All PDF and glyph operations run in one worker. Never trust browser paths or strokes."""
 
-    def __init__(self, catalog, pick):
+    def __init__(self, catalog, pick, font_dir=None):
+        self.library = FontLibrary(catalog, font_dir) if font_dir else None
+        self.samples = {}
         self.catalog = catalog
         self.pick = pick
         self.version = 0
@@ -103,17 +106,18 @@ class Session:
         number = positive_id(int(item.id[5:]))
         if f"fill-{number:03d}" != item.id:
             raise PaperInkError("书写区编号格式无效")
-        return dict(id=number, text=item.text, x=item.x_mm, y=item.y_mm,
+        return dict(id=number, locked=item.locked, text=item.text, x=item.x_mm, y=item.y_mm,
                     w=item.width_mm, h=item.height_mm, size=item.font_size_mm, gap=item.letter_spacing_mm,
                     line=item.line_height_mm, align=REVERSE[item.align], font=keys.index(item.font_key),
-                    random=item.variation_enabled, power=strengths[0], strengths=strengths, seed=item.variation_seed,
+                    random=item.variation_enabled, power=round(sum(strengths) / len(strengths), 2),
+                    strengths=strengths, seed=item.variation_seed, simulation=copy.deepcopy(item.simulation),
                     runs=translate(item.runs, "font", keys.index),
                     paras=translate(item.paragraphs, "align", REVERSE.__getitem__))
 
-    def open(self, action):
+    def open(self, action, size=(210, 297)):
         current = 1
         if action == "blank":
-            doc = Document.blank(self.catalog)
+            doc = Document.blank(self.catalog, size)
         else:
             path = self.pick("pdf" if action == "import" else "plx")
             if path is None:
@@ -128,6 +132,8 @@ class Session:
                         fallback = GlyphCatalog(FONTS_DEFAULT)
                         if recorded == fallback.source_sha256:
                             catalog = fallback
+                            if self.library:
+                                catalog.fonts.update(self.library.imported)
                 try:
                     doc, current = Document.load_project(path, None, catalog)
                 except PaperInkError as exc:
@@ -154,11 +160,12 @@ class Session:
         self.blank = action == "blank"
         self.version += 1
         self.review = None
-        return dict(version=self.version, pages=pages, first=current - 1, anchors=origins, sizes=doc.page_sizes_mm,
-                    name="空白 A4" if action == "blank" else doc.pdf_path.name, blank=action == "blank",
+        return dict(version=self.version, pages=pages, first=current - 1, anchors=origins, sizes=copy.deepcopy(doc.page_sizes_mm),
+                    name="空白底稿" if action == "blank" else doc.pdf_path.name, blank=action == "blank",
+                    fontErrors=self.library.skipped if self.library else 0,
                     fonts=list(self.fonts.values()), options=doc.export_job_options(), nextId=doc.next_id)
 
-    def item(self, p, b):
+    def item(self, p, b, size=None):
         text = b["text"]
         if not isinstance(text, str) or len(text) > 20000:
             raise PaperInkError("单个书写区最多可容纳 20000 个字符")
@@ -166,15 +173,16 @@ class Session:
         strengths = b.get("strengths", [b["power"]] * 5)
         if len(strengths) != 5:
             raise PaperInkError("手写变化参数无效")
-        values = dict(id=f"fill-{number:03d}", page_number=p, text=text, x_mm=b["x"], y_mm=b["y"],
+        values = dict(id=f"fill-{number:03d}", page_number=p, locked=b.get("locked", False), text=text, x_mm=b["x"], y_mm=b["y"],
                       width_mm=b["w"], height_mm=b["h"], font_key=self.font(b["font"]),
                       font_size_mm=b["size"], line_height_mm=b["line"], align=ALIGN[b["align"]],
                       letter_spacing_mm=b.get("gap", 0), variation_enabled=b["random"], variation_seed=b["seed"],
+                      simulation=b.get("simulation", {}),
                       runs=translate(b.get("runs", {}), "font", self.font),
                       paragraphs=translate(b.get("paras", {}), "align", ALIGN.__getitem__),
                       **dict(zip(VARIATION_STRENGTH_FIELDS, strengths)))
         item = FillItem.from_dict(values)
-        w, h = self.doc.page_sizes_mm[p - 1]
+        w, h = size or self.doc.page_sizes_mm[p - 1]
         if (min(item.x_mm, item.y_mm) < 0 or min(item.width_mm, item.height_mm) < 1
                 or item.x_mm + item.width_mm > w + .001 or item.y_mm + item.height_mm > h + .001):
             raise PaperInkError("书写区必须完整位于纸张内")
@@ -188,6 +196,7 @@ class Session:
         doc = copy.copy(self.doc)
         doc._fills, doc.calibrations, doc.suggested_origins = {}, {}, {}
         seen = set()
+        doc.page_sizes_mm = doc.checked_sizes(state.get("sizes", doc.page_sizes_mm))
         pages = state["pages"]
         if len(pages) != doc.page_count or len(state["anchors"]) != doc.page_count:
             raise PaperInkError("底稿页数已变化")
@@ -196,7 +205,7 @@ class Session:
                 continue
             items = []
             for block in blocks:
-                item = self.item(p, block)
+                item = self.item(p, block, doc.page_sizes_mm[p - 1])
                 if item.id in seen:
                     raise PaperInkError("书写区编号重复")
                 seen.add(item.id)
@@ -214,7 +223,8 @@ class Session:
                                     bounds_mm=old.bounds_mm if old else None)
         doc.next_id = max([doc.next_id] + [int(key[5:]) + 1 for key in seen])
         opts = state["options"]
-        doc.set_export_options(pen_down_mm=_finite(opts["pen_down_mm"], "落笔 Z"),
+        doc.set_export_options(serpentine=opts.get("serpentine", False),
+                               pen_down_mm=_finite(opts["pen_down_mm"], "落笔 Z"),
                                return_to_start=opts["return_to_start"], dot_dwell_ms=opts["dot_dwell_ms"])
         return doc
 
@@ -233,20 +243,45 @@ class Session:
 
     def execute(self, op, state):
         if op in ("blank", "open", "import"):
-            return self.open(op)
+            return self.open(op, state.get("size", (210, 297)))
         if not self.doc or state["version"] != self.version:
             raise PaperInkError("底稿已切换，请重试")
         p = state["page"]
         self.doc._check_page(p)
+        if op == "fontSample":
+            key = self.font(state["font"])
+            text = state.get("text", "")
+            if not isinstance(text, str) or len(text) > 16:
+                raise PaperInkError("预览文字最多 16 个字符")
+            cache_key = (self.doc.catalog.source_sha256, key, text)
+            if cache_key not in self.samples:
+                if len(self.samples) >= 96:
+                    self.samples.pop(next(iter(self.samples)))
+                self.samples[cache_key] = sample(self.doc.catalog, key, text)
+            return self.samples[cache_key]
+        if op == "importFont" and self.library:
+            path = self.pick("font")
+            if not path:
+                return None
+            key = self.library.add(path)
+            face = self.library.imported[key]
+            self.doc.catalog.fonts[key] = face
+            self.keys.append(key)
+            self.fonts[key] = face["name"]
+            return list(self.fonts.values())
         if op == "render":
             raw = self.doc.render(p, 36 if state["small"] else 155)
             return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
         if op == "layout":
+            doc = copy.copy(self.doc)
+            doc.page_sizes_mm = self.doc.page_sizes_mm.copy()
+            size = state["size"] if "size" in state else state.get("sizes", doc.page_sizes_mm)[p - 1]
+            doc.page_sizes_mm[p - 1] = doc.paper_size(size, doc.pdf_page_sizes_mm[p - 1])
             result = []
             for block in state["blocks"]:
-                item = self.item(p, block)
+                item = self.item(p, block, doc.page_sizes_mm[p - 1])
                 lines = []
-                data = self.doc._layout(item, lines=lines)
+                data = doc._layout(item, lines=lines)
                 result.append(dict(lines=lines, **ink_data(data)))
             return result
         doc = self.snapshot(state, single=op != "save")
@@ -286,6 +321,8 @@ def choose(window, extension, filename=None):
     kind = FileDialog.SAVE if filename else FileDialog.OPEN
     legacy = extension == "plx" and not filename
     filters = "PenLocus (*.plx;*.paperink)" if legacy else f"{extension.upper()} (*.{extension})"
+    if extension == "font":
+        filters = "Writing fonts (*.ttf;*.otf;*.json;*.gz;*.txt)"
     result = None
 
     def show_dialog():
@@ -301,6 +338,10 @@ def choose(window, extension, filename=None):
     if not path.suffix and filename:
         path = path.with_suffix("." + extension)
     allowed = (".plx", ".paperink") if legacy else ("." + extension,)
+    if extension == "font":
+        if path.is_symlink() or path.suffix.lower() not in EXTENSIONS:
+            raise PaperInkError("请选择 TTF、OTF、域笔笔画字体或 graphics.txt")
+        return path.resolve()
     if path.suffix.lower() not in allowed or path.is_symlink():
         raise PaperInkError("请指定有效的 ." + extension + " 文件")
     if not filename and path.stat().st_size > 160 * 1024 * 1024:
@@ -374,7 +415,8 @@ def launch(root, *, on_start=None, hidden=False):
                                    frameless=True, easy_drag=False,
                                    localization={"global.quitConfirmation": "有未保存的修改，确定放弃并退出？"})
     worker = ThreadPoolExecutor(max_workers=1)
-    session = Session(GlyphCatalog(preferred_font_asset(root)), lambda *args: choose(window, *args))
+    session = Session(GlyphCatalog(preferred_font_asset(root)), lambda *args: choose(window, *args),
+                      theme_path().parent / "fonts")
 
     def request(op, state):
         try:

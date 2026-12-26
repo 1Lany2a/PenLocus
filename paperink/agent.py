@@ -12,7 +12,8 @@ from PIL import Image, ImageDraw
 
 from .core import (FONTS_DEFAULT, Document, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    preferred_font_asset)
-from .desktop import Session
+from .desktop import Session, theme_path
+from .font_library import EXTENSIONS, FontLibrary, sample_strokes
 from .machine import build_grbl_job
 from .preview import ink_pdf_bytes
 from .replay import compare_grbl_job, replay_grbl
@@ -20,24 +21,43 @@ from .replay import compare_grbl_job, replay_grbl
 LIMIT = 160 * 1024 * 1024
 RECT = "x_mm y_mm width_mm height_mm"
 STYLE = "font_key font_size_mm letter_spacing_mm line_height_mm align random_handwriting random_strength"
+CORRECTIONS = {
+    "random_correction": "correct", "correction_rate": "rate", "correction_strength": "strength",
+    "pair_chance": "pair", "strike_height": "height", "rewrite_gap_mm": "gap", "correction_seed": "seed",
+}
+STYLE += " variation_seed " + " ".join((*VARIATION_STRENGTH_FIELDS, *CORRECTIONS))
+PAPER = {"A3": (297, 420), "A4": (210, 297), "A5": (148, 210), "A6": (105, 148),
+         "B4": (250, 353), "B5": (176, 250), "B5-JIS": (182, 257), "B6": (125, 176),
+         "Letter": (215.9, 279.4), "Legal": (215.9, 355.6)}
+SIZE = "preset width_mm height_mm landscape"
+EXPORT = "serpentine pen_down_mm return_to_start dot_dwell_ms"
 # One definition drives validation, CLI flags and MCP discovery.
 TOOLS = {
+    "create_blank": ("新建空白 PLX 和同名 PDF，默认 A4，或指定纸型或宽高", "output", SIZE),
+    "set_paper_size": ("设置本页实际纸型或宽高，保持书写区毫米位置，尺寸改变会清除本页原点",
+                       "project output", "page " + SIZE),
     "create_project": ("从 PDF 创建新 PLX，保留同目录底稿", "pdf output", ""),
     "open_project": ("校验工程并查看当前页书写区，不切换全局状态", "project", "page"),
     "save_project": ("将工程另存为新 PLX", "project output", ""),
     "get_document_info": ("查看页面毫米尺寸、原点和出码参数", "project", ""),
     "render_page": ("查看原始 PDF 页面 PNG，左上角为零点", "project", "page dpi output"),
+    "import_font": ("将工作目录内指定字体持久导入本机域笔字体库，返回字体键", "font_file", ""),
+    "render_font": ("预览字体实际笔迹 PNG，可提供最多 16 个字符", "font_key", "project text output"),
     "list_fonts": ("列出字体键及字数，可指定工程", "", "project"),
     "check_glyphs": ("检查缺字，可指定工程和字体键", "text", "project font_key"),
     "list_blocks": ("列出本页书写区、位置和样式", "project", "page"),
     "add_block": ("创建书写区，坐标和尺寸单位为毫米，另存工程", "project output text " + RECT, "page " + STYLE),
     "update_block": ("按 ID 修改书写区并另存。替换正文会重置局部格式", "project output block_id", "text " + RECT + " " + STYLE),
+    "set_blocks_locked": ("按 ID 批量锁定或解锁同页书写区，解锁需用户同意", "project output block_ids locked", ""),
+    "format_selection": ("设置局部字体、字号或字间距，按字符从 0 计数，含起点不含终点",
+                         "project output block_id start end", "font_key font_size_mm letter_spacing_mm"),
     "delete_block": ("在新工程中移除指定书写区", "project output block_id", ""),
     "render_preview": ("查看底稿和有效笔迹，红框表示需修正的区域，十字标记原点", "project", "page dpi output"),
     "validate_layout": ("逐块检查本页缺字、溢出及空内容", "project", "page"),
     "set_origin": ("在新工程中建议本页原点，待用户核对", "project output x_mm y_mm", "page"),
     "export_ink_pdf": ("仅导出通过校验的本页新增笔迹 PDF", "project output", "page"),
-    "export_gcode": ("本机弹窗确认原点与参数后导出 GRBL 文件，绝不连接设备", "project output", "page"),
+    "set_export_options": ("另存本工程的出码设置，不生成设备指令", "project output", EXPORT),
+    "export_gcode": ("本机弹窗确认原点与参数后导出 GRBL 文件，绝不连接设备", "project output", "page serpentine"),
 }
 FIELDS = {
     "page": dict(type="integer", minimum=1, default=1, description="从 1 开始的页码"),
@@ -45,7 +65,21 @@ FIELDS = {
     "text": dict(type="string", maxLength=20000),
     "align": dict(type="string", enum=["left", "center", "right"]),
     "random_handwriting": dict(type="boolean"),
-    "random_strength": dict(type="number", minimum=0, maximum=100),
+    "random_strength": dict(type="number", minimum=0, maximum=100, description="随机笔迹总强度，分项参数优先"),
+    "preset": dict(type="string", enum=list(PAPER), description="纸型，与自定义宽高二选一"),
+    "landscape": dict(type="boolean", description="横向放置，省略时保持输入宽高"),
+    "block_ids": dict(type="array", items=dict(type="string"), minItems=1, maxItems=150, uniqueItems=True),
+    "locked": dict(type="boolean"),
+    "start": dict(type="integer", minimum=0, maximum=19999),
+    "end": dict(type="integer", minimum=1, maximum=20000),
+    "font_file": dict(type="string", description="工作目录中的 TTF、OTF、单款笔画 JSON、JSON.GZ 或 graphics.txt"),
+    "random_correction": dict(type="boolean", description="随机划掉一至两个字并重写，默认关闭"),
+    "strike_height": dict(type="number", minimum=25, maximum=75, description="划线位置百分比，50 为字形中部"),
+    "rewrite_gap_mm": dict(type="number", minimum=0, maximum=5),
+    "serpentine": dict(type="boolean", description="弓形书写，隔行反向排列字，保留字内笔顺"),
+    "pen_down_mm": dict(type="number", minimum=.01, maximum=12, description="落笔绝对 Z 位置，单位毫米"),
+    "return_to_start": dict(type="boolean"),
+    "dot_dwell_ms": dict(type="integer", minimum=0, maximum=5000, description="0 关闭，或 10 至 5000 毫秒"),
     "output": dict(type="string", description="工作目录内未被使用的新文件名，编辑操作返回新工程"),
     "project": dict(type="string", description="工作目录内的 PLX 文件名，每次显式指定"),
 }
@@ -53,9 +87,20 @@ for key in (RECT + " font_size_mm letter_spacing_mm line_height_mm").split():
     FIELDS[key] = dict(type="number", minimum=0)
 
 
+for key in (*VARIATION_STRENGTH_FIELDS, "correction_rate", "correction_strength", "pair_chance"):
+    FIELDS[key] = dict(type="number", minimum=0, maximum=100, description="百分比")
+for key in ("variation_seed", "correction_seed"):
+    FIELDS[key] = dict(type="integer", minimum=0, maximum=2**32-1, description="更换种子可重新生成")
+
+
 def schema(name):
     description, required, optional = TOOLS[name]
     properties = {k: FIELDS.get(k, {"type": "string"}) for k in (required + " " + optional).split()}
+    if name == "render_font":
+        properties["text"] = dict(type="string", maxLength=16)
+    if name in ("create_blank", "set_paper_size"):
+        for k in ("width_mm", "height_mm"):
+            properties[k] = dict(type="number", minimum=6, maximum=2000)
     return dict(name=name, description=description, inputSchema=dict(
         type="object", properties=properties, required=required.split(), additionalProperties=False))
 
@@ -71,14 +116,93 @@ def validate(name, args):
         rule = props[key]
         kind = rule["type"]
         if type(value) not in {"integer": (int,), "number": (int, float),
-                               "boolean": (bool,), "string": (str,)}[kind]:
+                               "boolean": (bool,), "string": (str,), "array": (list,)}[kind]:
             raise PaperInkError(f"{key} 类型不正确")
+        if kind == "array" and (not 1 <= len(value) <= 150 or not all(
+                isinstance(v, str) and 1 <= len(v) <= 255 for v in value) or len(set(value)) != len(value)):
+            raise PaperInkError("请提供不重复的书写区 ID 列表")
         if kind in ("number", "integer"):
             if not math.isfinite(value) or not rule["minimum"] <= value <= rule.get("maximum", 1e6):
                 raise PaperInkError(f"{key} 超出允许范围")
         if kind == "string" and (len(value) > rule.get("maxLength", 255) or "\0" in value
                                  or ("enum" in rule and value not in rule["enum"])):
             raise PaperInkError(f"{key} 内容无效")
+
+
+def paper_size(args, blank=False):
+    custom = "width_mm" in args or "height_mm" in args
+    if custom:
+        if "preset" in args or not {"width_mm", "height_mm"} <= args.keys():
+            raise PaperInkError("请指定预设或同时指定宽高")
+        size = [args["width_mm"], args["height_mm"]]
+    elif blank or "preset" in args:
+        size = PAPER[args.get("preset", "A4")]
+    else:
+        raise PaperInkError("请指定纸张尺寸")
+    if "landscape" in args:
+        size = sorted(size, reverse=args["landscape"])
+    return Document.paper_size(size)
+
+
+def change_size(doc, page, size):
+    doc._check_page(page)
+    if any(b.x_mm+b.width_mm > size[0]+.001 or b.y_mm+b.height_mm > size[1]+.001 for b in doc.fills(page)):
+        raise PaperInkError("新纸张放不下本页的书写区")
+    if doc.page_sizes_mm[page-1] != size:
+        doc.page_sizes_mm[page-1] = size
+        doc.calibrations.pop(page, None)
+        doc.suggested_origins.pop(page, None)
+
+
+def edit_block(doc, block, args):
+    changes = {k: args[k] for k in ("text " + RECT + " " + STYLE).split() if k in args}
+    if "random_handwriting" in changes:
+        changes["variation_enabled"] = changes.pop("random_handwriting")
+    if "random_strength" in changes:
+        strength = changes.pop("random_strength")
+        for field in VARIATION_STRENGTH_FIELDS:
+            changes.setdefault(field, strength)
+    settings = {field: changes.pop(k) for k, field in CORRECTIONS.items() if k in changes}
+    if settings:
+        changes["simulation"] = {**block.simulation, **settings}
+    if not changes:
+        raise PaperInkError("请指定需要修改的属性")
+    doc.update_fill(block.id, **changes)
+
+
+def format_selection(doc, block, args):
+    start, end = args["start"], args["end"]
+    if not start < end <= len(block.text):
+        raise PaperInkError("选区超出正文范围")
+    style = {short: args[k] for k, short in (("font_key", "font"), ("font_size_mm", "size"),
+                                            ("letter_spacing_mm", "gap")) if k in args}
+    if not style or ("font" in style and style["font"] not in doc.catalog.fonts):
+        raise PaperInkError("请选择可用字体、字号或字间距")
+    runs = dict(block.runs)
+    # The desktop editor stores UTF-16 offsets, callers count Unicode characters.
+    pos = len(block.text[:start].encode("utf-16-le")) // 2
+    for c in block.text[start:end]:
+        if c != "\n":
+            runs[str(pos)] = {**runs.get(str(pos), {}), **style}
+        pos += 1 + (ord(c) > 0xffff)
+    doc.update_fill(block.id, runs=runs)
+
+
+def font_preview(catalog, key, text):
+    strokes, meta = sample_strokes(catalog, key, text)
+    scale = min(20, 3000 / meta["width"])
+    image = Image.new("RGB", (round(meta["width"]*scale)+32, 180), "white")
+    draw = ImageDraw.Draw(image)
+    for line in strokes:
+        points = [(16+x*scale, 16+y*scale) for x, y in line]
+        if len(points) == 1:
+            draw.circle(points[0], 3, fill="black")
+        else:
+            draw.line(points, fill="black", width=2 if meta["outline"] else 5, joint="curve")
+    stream = io.BytesIO()
+    image.save(stream, "PNG")
+    return dict(font_key=key, name=catalog.fonts[key]["name"], outline=meta["outline"],
+                missing=list(meta["missing"]), width_px=image.width, height_px=image.height), stream.getvalue()
 
 
 def origin(doc, page):
@@ -151,6 +275,8 @@ def reviewed_code(doc, page):
         raise PaperInkError("虚拟回放校验失败")
     x, y = mark["xy_mm"]
     msg = (f"第 {page} 页 · {job['strokes']} 笔 · 原点 X {x} / Y {y} mm\n"
+           f"纸张 {doc.page_sizes_mm[page-1][0]:g} × {doc.page_sizes_mm[page-1][1]:g} mm，"
+           f"书写顺序 {'弓形' if job['serpentine'] else '逐行从左到右'}\n"
            f"抬笔 Z0，落笔 Z{job['pen_down_mm']} mm，进给 {job['feed_mm_min']} mm/min\n"
            f"抬笔回程 {'是' if job['returns_to_start'] else '否'}，单点停留 {job['dot_dwell_ms'] or 0} ms\n"
            "向右为正 X，向下为正 Y。请检查纸面原点、轴向和行程。\n"
@@ -161,11 +287,14 @@ def reviewed_code(doc, page):
 
 
 class Workspace:
-    def __init__(self, directory):
+    def __init__(self, directory, font_dir=None):
         self.root = Path(directory).resolve(strict=True)
         if not self.root.is_dir() or self.root == Path(self.root.anchor):
             raise PaperInkError("请选择独立的文档目录")
         self.catalog = None
+        self.font_dir = font_dir or (theme_path().parent / "fonts" if os.name == "nt"
+                                     else Path.home() / ".local/share/PenLocus/fonts")
+        self.library = None
 
     def file(self, name, suffixes, new=False):
         if (not isinstance(name, str) or not name or any(c in name for c in "/\\:")
@@ -184,6 +313,8 @@ class Workspace:
     def load(self, args):
         if self.catalog is None:
             self.catalog = GlyphCatalog(preferred_font_asset())
+        if self.library is None:
+            self.library = FontLibrary(self.catalog, self.font_dir)
         if "project" not in args:
             return None, 1
         path = self.file(args["project"], (".plx", ".paperink"))
@@ -194,6 +325,7 @@ class Workspace:
             fallback = GlyphCatalog(FONTS_DEFAULT)
             if meta.get("catalog_sha256") == fallback.source_sha256:
                 catalog = fallback
+                catalog.fonts.update(self.library.imported)
         doc, current = Document.load_project(path, pdf, catalog)
         # Reconstruct trusted strokes from validated text as in the desktop editor.
         adapter = Session(catalog, None)
@@ -210,13 +342,35 @@ class Workspace:
         validate(name, args)
         doc, current = self.load(args)
         catalog = doc.catalog if doc else self.catalog
+        if name == "import_font":
+            key = self.library.add(self.file(args["font_file"], EXTENSIONS))
+            return dict(font_key=key, name=catalog.fonts[key]["name"], count=catalog.coverage_count(key),
+                        outline=bool(catalog.fonts[key].get("outline")))
         if name == "list_fonts":
-            return dict(fonts=[dict(key=k, name=n, count=catalog.coverage_count(k))
-                               for k, n in catalog.font_choices()])
-        if name == "check_glyphs":
+            return dict(fonts=[dict(key=k, name=n, count=catalog.coverage_count(k),
+                                    outline=bool(catalog.fonts[k].get("outline")), imported=k in self.library.imported)
+                               for k, n in catalog.font_choices()], skipped=self.library.skipped)
+        if name in ("check_glyphs", "render_font"):
             key = args.get("font_key", catalog.font_choices()[0][0])
-            missing = sorted(set(args["text"]) - set(catalog.coverage(key)) - set(" \t\r\n"))
-            return dict(font_key=key, missing=missing)
+            if key not in catalog.fonts:
+                raise PaperInkError("字体不可用，请用 list_fonts 查看字体键")
+            if name == "check_glyphs":
+                chars = set(args["text"]) - set(" \t\r\n")
+                return dict(font_key=key, missing=sorted(c for c in chars if not catalog.resolve(key, c, None)))
+            info, data = font_preview(catalog, key, args.get("text", ""))
+            if "output" not in args:
+                return {**info, "png": data}
+            path = self.file(args["output"], (".png",), True)
+            with path.open("xb") as stream:
+                stream.write(data)
+            return {**info, "output": path.name}
+        if name == "create_blank":
+            target = self.file(args["output"], (".plx",), True)
+            pdf = self.file(target.with_suffix(".pdf").name, (".pdf",), True)
+            size = paper_size(args, blank=True)
+            doc = Document.blank(catalog, size)
+            doc.pdf_path = pdf
+            doc.page_sizes_mm[0] = size
         if name == "create_project":
             doc = Document.open_pdf(self.file(args["pdf"], (".pdf",)), catalog)
         page = args.get("page", current if name in ("open_project", "save_project") else 1)
@@ -225,7 +379,7 @@ class Workspace:
             return dict(pdf=doc.pdf_path.name, page_count=doc.page_count, sizes_mm=doc.page_sizes_mm,
                         origins=[origin(doc, i+1) for i in range(doc.page_count)], options=doc.export_job_options())
         if name in ("list_blocks", "open_project"):
-            fields = ("id text " + RECT + " " + STYLE + " variation_enabled runs paragraphs").split()
+            fields = ("id text locked simulation " + RECT + " " + STYLE + " variation_enabled runs paragraphs").split()
             return dict(page=page, page_count=doc.page_count, size_mm=doc.page_sizes_mm[page-1],
                         origin=origin(doc, page), blocks=[{k: v for k,v in b.to_dict().items()
                         if k in fields or k.startswith("variation_")} for b in doc.fills(page)])
@@ -241,13 +395,41 @@ class Workspace:
             path = self.file(args["output"], (".png",), True)
         elif name in ("export_ink_pdf", "export_gcode"):
             code = name == "export_gcode"
+            if "serpentine" in args:
+                doc.set_export_options(serpentine=args["serpentine"])
             path = self.file(args["output"], (".gcode",) if code else (".pdf",), True)
             if not report(doc, page)["valid"]:
                 raise PaperInkError("请先用 validate_layout 校验并修正本页排版")
             data = reviewed_code(doc, page) if code else ink_pdf_bytes(doc, page)
         else:
             path = self.file(args["output"], (".plx",), True)
-            if name == "set_origin":
+            if name == "create_blank":
+                result.update(pdf=doc.pdf_path.name, size_mm=size)
+            elif name == "set_paper_size":
+                size = paper_size(args)
+                change_size(doc, page, size)
+                result.update(size_mm=size)
+            elif name == "set_export_options":
+                changes = {k: args[k] for k in EXPORT.split() if k in args}
+                if "pen_down_mm" in changes:
+                    changes["pen_down_mm"] = float(changes["pen_down_mm"])
+                if changes.get("dot_dwell_ms") == 0:
+                    changes["dot_dwell_ms"] = None
+                result["options"] = doc.set_export_options(**changes)
+            elif name == "set_blocks_locked":
+                blocks = [doc.get_fill(k) for k in args["block_ids"]]
+                page = blocks[0].page_number
+                if any(b.page_number != page for b in blocks):
+                    raise PaperInkError("请选择同一页的书写区")
+                for block in blocks:
+                    block.locked = args["locked"]
+                result.update(block_ids=args["block_ids"], locked=args["locked"])
+            elif name == "format_selection":
+                block = doc.get_fill(args["block_id"])
+                page = block.page_number
+                format_selection(doc, block, args)
+                result.update(block_id=block.id)
+            elif name == "set_origin":
                 doc.suggest_origin(page, args["x_mm"], args["y_mm"])
             elif name.endswith("_block"):
                 if name == "add_block":
@@ -260,14 +442,7 @@ class Workspace:
                 if name == "delete_block":
                     doc.remove_fill(block.id)
                 else:
-                    changes = {k: args[k] for k in ("text " + RECT + " " + STYLE).split() if k in args}
-                    if "random_handwriting" in changes:
-                        changes["variation_enabled"] = changes.pop("random_handwriting")
-                    if "random_strength" in changes:
-                        changes.update(dict.fromkeys(VARIATION_STRENGTH_FIELDS, changes.pop("random_strength")))
-                    if not changes:
-                        raise PaperInkError("请指定需要修改的属性")
-                    doc.update_fill(block.id, **changes)
+                    edit_block(doc, block, args)
                 result["block_id"] = block.id
             result.update(report(doc, page))
             project = doc.to_project(page)
@@ -275,6 +450,9 @@ class Workspace:
             data = json.dumps(project, ensure_ascii=False, allow_nan=False).encode("utf8")
             if len(data) > LIMIT:
                 raise PaperInkError("工程超过 160 MB，请拆分")
+        if name == "create_blank":
+            with doc.pdf_path.open("xb") as stream:
+                stream.write(doc._source_bytes)
         with path.open("xb") as stream:
             stream.write(data)
         return {**result, "output": path.name}

@@ -132,3 +132,96 @@ def variation_summary(item):
     return "高矮%d%% · 宽窄%d%% · 倾斜%d%% · 笔间%d%% · 弯曲%d%%" % (
         round(item.variation_height), round(item.variation_width), round(item.variation_rotation),
         round(item.variation_stroke), round(item.variation_bend))
+
+
+def correction_choices(item):
+    """Pick stable UTF-16 positions independently of text wrapping or ink variation."""
+    settings = item.simulation
+    rate = settings.get("rate", 5)
+    if not settings.get("correct") or not rate or not settings.get("strength", 50):
+        return {}
+    letters = []
+    offset = 0
+    for char in item.text:
+        if char.isalnum():
+            letters.append(offset)
+        offset += 2 if ord(char) > 0xffff else 1
+    rng = random.Random(f"strike:{item.id}:{settings.get('seed', 71)}")
+    rng.shuffle(letters)
+    return {pos: (rng.random() * 100 < settings.get("pair", 30), rng.getrandbits(32))
+            for pos in letters[:math.ceil(len(letters) * rate / 100)]}
+
+
+def _crossout(left, right, centers, size, force, seed):
+    """One continuous gesture, with irregular bends and rounded changes of direction."""
+    rng = random.Random(seed)
+    passes = 1 + int(force >= .45) + int(force >= .8)
+    width = right - left
+    amplitude = size * (.048 + .085 * force)
+    steps = min(16, max(6, round(width / size * 7)))
+    slope = rng.uniform(-.85, .85)
+    knots = []
+    for sweep in range(passes):
+        bow = rng.uniform(-.8, .8)
+        lean = slope + rng.uniform(-.65, .65)
+        drift = (sweep - (passes - 1) / 2) * .8
+        for index in range(steps + 1):
+            t = (index + rng.uniform(-.3, .3)) / steps
+            if index in (0, steps):
+                t = rng.uniform(.02, .09) if not index else rng.uniform(.93, .99)
+            if sweep % 2:
+                t = 1 - t
+            # A broad wrist motion with small uneven deviations, not per-point noise.
+            y = drift + lean * (t - .5) + bow * 4 * t * (1 - t) + rng.uniform(-.62, .62)
+            knots.append((left + width * t, amplitude * y))
+
+    # Anchor the first contact on the ink center and distribute the bends around it.
+    bias = sum(y for _, y in knots[1:]) / (len(knots) - 1)
+    knots = [(x, y - bias if i else 0) for i, (x, y) in enumerate(knots)]
+    stroke = []
+
+    def add_point(x, offset):
+        x = min(right, max(left, x))
+        x1, mid = centers[0]
+        if len(centers) == 2:
+            # Follow both glyphs when adjacent letters use different sizes or fonts.
+            x2, other = centers[1]
+            t = min(1, max(0, (x - x1) / max(.01, x2 - x1)))
+            mid += (other - mid) * t * t * (3 - 2 * t)
+        y = mid + min(.23 * size, max(-.23 * size, offset))
+        if not stroke or math.dist(stroke[-1], (x, y)) >= .01:
+            stroke.append([round(x, 6), round(y, 6)])
+
+    # Sample a Catmull-Rom curve through the gesture, keeping its turns in the draft.
+    points = [knots[0], *knots, knots[-1]]
+    for a, b, c, d in zip(points, points[1:], points[2:], points[3:]):
+        for t in (0, .25, .5, .75):
+            x, y = (q + .5 * t * (r - p + t * (2*p - 5*q + 4*r - s + t * (3*(q-r) + s-p)))
+                    for p, q, r, s in zip(a, b, c, d))
+            add_point(x, y)
+    add_point(*knots[-1])
+    return stroke
+
+
+def corrected_strokes(group, shift, seed, settings):
+    """Write a draft, strike it, then keep the original glyphs as the rewrite."""
+    force = settings.get("strength", 50) / 100
+    draft, centers, heights = [], [], []
+    level = (settings.get("height", 50) - 50) / 100
+    for glyph in group:
+        x1, y1, x2, y2 = glyph["bounds_mm"]
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        # The draft is scaled about its own ink bounds, not the font's em square.
+        # Keep some adjustment range for flat glyphs such as 一.
+        height = max((y2 - y1) * (1 - .09 * force), .3 * glyph["scale"] * 6.85)
+        centers.append((cx - shift, cy + level * height))
+        heights.append(height)
+        for stroke in glyph["strokes_mm"]:
+            draft.append([[round(cx + (x - cx) * (1 - .05 * force) - shift, 6),
+                           round(cy + (y - cy) * (1 - .09 * force), 6)] for x, y in stroke])
+    first = group[0]
+    # Reach across the reserved cell, leaving the rewrite gap clear.
+    left = first["origin_mm"][0] - shift
+    right = first["origin_mm"][0] - settings.get("gap", .6)
+    draft.append(_crossout(left, right, centers, min(heights), force, seed))
+    return draft

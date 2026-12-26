@@ -25,13 +25,15 @@ from typing import Any
 
 import pymupdf as fitz
 
-from .variation import transform_glyph
+from .variation import corrected_strokes, correction_choices, transform_glyph
 from .open_strokes import OPEN_DATA, demo_catalog, read_medians
 
 
 SCHEMA = "paperink.project/4"
 STYLED_SCHEMA = "paperink.project/5"
-SUPPORTED_SCHEMAS = {"paperink.project/1", "paperink.project/2", "paperink.project/3", SCHEMA, STYLED_SCHEMA}
+PAPER_SCHEMA = "paperink.project/6"
+SIMULATION_SCHEMA = "paperink.project/7"
+SUPPORTED_SCHEMAS = {SIMULATION_SCHEMA, PAPER_SCHEMA, "paperink.project/1", "paperink.project/2", "paperink.project/3", SCHEMA, STYLED_SCHEMA}
 CALIBRATION_SCHEMA = "paperink.page-origin/1"
 TRANSFORM_IDENTITY = "page_offset_from_aligned_origin"
 VARIATION_FIELDS = ("variation_enabled", "variation_seed", "variation_height", "variation_width",
@@ -254,6 +256,17 @@ class GlyphCatalog:
         if font_key in self._resident:
             self._resident.move_to_end(font_key)
             return self._resident[font_key]
+        font = self._member_font(font_key)
+        member = self._members[font_key]
+        loaded = self._load_font(font_key, font)
+        if len(loaded["variants"]) != member["declared_count"]:
+            raise PaperInkError("字库成员字数与清单不符：%s" % member["name"])
+        self._resident[font_key] = loaded["variants"]
+        while len(self._resident) > FONT_CACHE_LIMIT:
+            self._resident.popitem(last=False)
+        return loaded["variants"]
+
+    def _member_font(self, font_key):
         member = self._members[font_key]
         member_path = (self.source_path.parent / member["file"]).resolve()
         try:
@@ -278,20 +291,25 @@ class GlyphCatalog:
             raise PaperInkError("字库成员身份不符：%s" % member["name"])
         if self.synthetic_fixture != (raw.get("__synthetic_test_only") is True):
             raise PaperInkError("字库成员来源标记不符：%s" % member["name"])
-        loaded = self._load_font(font_key, font)
-        if len(loaded["variants"]) != member["declared_count"]:
-            raise PaperInkError("字库成员字数与清单不符：%s" % member["name"])
-        self._resident[font_key] = loaded["variants"]
-        while len(self._resident) > FONT_CACHE_LIMIT:
-            self._resident.popitem(last=False)
-        return loaded["variants"]
+        return font
+
+    def sample_variants(self, key, chars):
+        # Browsing the library should not evict fonts in use by the document.
+        if key not in self._members or key in self._resident:
+            return self._font(key)["variants"]
+        font = self._member_font(key)
+        data = font["variants"]
+        font["variants"] = {c: data[c] for c in dict.fromkeys(chars) if c in data}
+        if not font["variants"]:
+            font["variants"] = dict(list(data.items())[:7])
+        return self._load_font(key, font)["variants"]
 
     def font_choices(self):
         return [(key, f["name"]) for key, f in self.fonts.items()]
 
     def coverage(self, font_key: str):
         font = self._font(font_key)
-        variants = self._member_variants(font_key) if self._members else font["variants"]
+        variants = font["variants"]
         return "".join(sorted(variants))
 
     def coverage_count(self, font_key: str) -> int:
@@ -305,13 +323,13 @@ class GlyphCatalog:
         count = self.coverage_count(font_key)
         if self.complete_font:
             return "%s · %d 字" % (font["name"], count)
-        variants = self._member_variants(font_key) if self._members else font["variants"]
+        variants = font["variants"]
         chars = " ".join(sorted(variants))
         return "%s · %d 字：%s" % (font["name"], count, chars)
 
     def resolve(self, font_key: str, char: str, variant: str | None) -> Glyph | None:
         self._font(font_key)
-        variants = self._member_variants(font_key) if self._members else self.fonts[font_key]["variants"]
+        variants = self.fonts[font_key]["variants"]
         options = variants.get(char, ())
         if not options:
             return None
@@ -489,13 +507,34 @@ class FillItem:
     letter_spacing_mm: float = 0.0
     runs: dict = field(default_factory=dict)
     paragraphs: dict = field(default_factory=dict)
+    locked: bool = False
+    simulation: dict = field(default_factory=dict)
+
+    @staticmethod
+    def validate_simulation(settings):
+        limits = {"rate": (0, 100), "strength": (0, 100),
+                  "pair": (0, 100), "height": (25, 75), "gap": (0, 5)}
+        if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct"}:
+            raise PaperInkError("手写模拟参数无效")
+        if not isinstance(settings.get("correct", False), bool):
+            raise PaperInkError("随机涂改开关无效")
+        seed = settings.get("seed", 71)
+        if type(seed) is not int or not 0 <= seed < 2**32:
+            raise PaperInkError("随机涂改种子无效")
+        for name in settings.keys() & limits.keys():
+            low, high = limits[name]
+            if not low <= _finite(settings[name], name) <= high:
+                raise PaperInkError("手写模拟参数超出范围")
 
     def edit(self, **changes):
         """Changing a block invalidates its frozen geometry, never source PDF."""
-        fields = {"text", "x_mm", "y_mm", "width_mm", "height_mm", "font_size_mm", "line_height_mm", "align", "font_key", "letter_spacing_mm", "runs", "paragraphs"} | set(VARIATION_FIELDS)
+        if self.locked:
+            raise PaperInkError("书写区已锁定，请先解锁")
+        fields = {"simulation", "text", "x_mm", "y_mm", "width_mm", "height_mm", "font_size_mm", "line_height_mm", "align", "font_key", "letter_spacing_mm", "runs", "paragraphs"} | set(VARIATION_FIELDS)
         if not changes.keys() <= fields:
             raise PaperInkError("不支持修改字段：%s" % sorted(changes.keys() - fields))
         checked = dict(changes)
+        self.validate_simulation(checked.get("simulation", self.simulation))
         if "text" in changes and changes["text"] != self.text:
             checked.setdefault("runs", {})
             checked.setdefault("paragraphs", {})
@@ -521,7 +560,7 @@ class FillItem:
         for key, value in checked.items():
             if key not in fields:
                 raise PaperInkError("不支持修改字段：%s" % key)
-            if key in ("runs", "paragraphs"):
+            if key in ("runs", "paragraphs", "simulation"):
                 value = copy.deepcopy(value)
             elif key in ("text", "align", "font_key"):
                 if value is not None and not isinstance(value, str):
@@ -537,7 +576,7 @@ class FillItem:
 
     def to_dict(self):
         return {key: getattr(self, key) for key in self.__dataclass_fields__
-                if key not in ("runs", "paragraphs", "letter_spacing_mm") or getattr(self, key)}
+                if key not in ("runs", "paragraphs", "letter_spacing_mm", "locked", "simulation") or getattr(self, key)}
 
     @classmethod
     def from_dict(cls, data):
@@ -550,6 +589,11 @@ class FillItem:
                 setattr(obj, key, old_default)
         for attr in ("x_mm", "y_mm", "width_mm", "height_mm", "font_size_mm", "line_height_mm"):
             setattr(obj, attr, _finite(getattr(obj, attr), attr))
+        if isinstance(obj.simulation, dict):
+            obj.simulation.pop("frequency", None)  # Retired from the initial desktop preview.
+        cls.validate_simulation(obj.simulation)
+        if not isinstance(obj.locked, bool):
+            raise PaperInkError("书写区锁定状态无效")
         if not isinstance(obj.variation_enabled, bool):
             raise PaperInkError("工程手写变化开关必须是布尔值")
         seed = obj.variation_seed
@@ -614,15 +658,31 @@ class Document:
                 rect = page.rect
                 sizes.append([round(rect.width * 25.4 / 72, 6), round(rect.height * 25.4 / 72, 6)])
             self.page_count = pdf.page_count
-            self.page_sizes_mm = sizes
+            self.pdf_page_sizes_mm = sizes
+            self.page_sizes_mm = copy.deepcopy(sizes)
         finally:
             pdf.close()
 
+    @staticmethod
+    def paper_size(pair, original=None):
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            raise PaperInkError("请提供纸张宽度和高度")
+        size = [_finite(value, "纸张尺寸") for value in pair]
+        if size != original and (min(size) < 6 or max(size) > 2000):
+            raise PaperInkError("纸张宽高须在 6–2000 mm 之间")
+        return size
+
+    def checked_sizes(self, sizes):
+        if not isinstance(sizes, list) or len(sizes) != self.page_count:
+            raise PaperInkError("纸张尺寸与底稿页数不符")
+        return [self.paper_size(pair, original) for pair, original in zip(sizes, self.pdf_page_sizes_mm)]
+
     @classmethod
-    def blank(cls, catalog):
+    def blank(cls, catalog, size=(210, 297)):
+        width, height = cls.paper_size(size)
         with fitz.open() as pdf:
-            pdf.new_page(width=210 * 72 / 25.4, height=297 * 72 / 25.4)
-            return cls(Path("Untitled-A4.pdf"), catalog, source_bytes=pdf.tobytes())
+            pdf.new_page(width=width * 72 / 25.4, height=height * 72 / 25.4)
+            return cls(Path("Untitled.pdf"), catalog, source_bytes=pdf.tobytes())
 
     @classmethod
     def open_pdf(cls, pdf_path, catalog):
@@ -633,13 +693,19 @@ class Document:
             self._check_page(page_number)
         if not isinstance(dpi, int) or not 36 <= dpi <= 300:
             raise PaperInkError("渲染 DPI 必须在 36–300 之间")
-        key = (page_number, dpi, self.pdf_sha256)
+        width, height = self.page_sizes_mm[page_number - 1]
+        key = (page_number, dpi, self.pdf_sha256, width, height)
         if key not in self._render_cache:
             pdf = fitz.open(stream=self._source_bytes, filetype="pdf")
             try:
                 page = pdf.load_page(page_number - 1)
-                scale = min(dpi / 72.0, 6000 / max(page.rect.width, page.rect.height))
-                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False, colorspace=fitz.csRGB)
+                if [width, height] == self.pdf_page_sizes_mm[page_number - 1]:
+                    scale = min(dpi / 72.0, 6000 / max(page.rect.width, page.rect.height))
+                    matrix = fitz.Matrix(scale, scale)
+                else:
+                    scale = min(dpi / 25.4, 6000 / max(width, height))
+                    matrix = fitz.Matrix(width * scale / page.rect.width, height * scale / page.rect.height)
+                pix = page.get_pixmap(matrix=matrix, alpha=False, colorspace=fitz.csRGB)
                 data = pix.tobytes("png")
                 if len(self._render_cache) >= 12:
                     old = self._render_cache.pop(next(iter(self._render_cache)))
@@ -676,6 +742,7 @@ class Document:
             raise PaperInkError("填写区超出纸张边界")
         defaults = {"font_key": self.catalog.font_choices()[0][0], "font_size_mm": 6.2, "line_height_mm": 8.6, "align": "left"}
         defaults.update(params)
+        FillItem.validate_simulation(defaults.get("simulation", {}))
         validate_styles(defaults.get("text", ""), defaults.get("letter_spacing_mm", 0),
                         defaults.get("runs", {}), defaults.get("paragraphs", {}))
         if defaults["font_key"] not in self.catalog.fonts:
@@ -736,6 +803,8 @@ class Document:
         item = self.get_fill(fill_id)
         if item.write_state in ("written_atomic", "partial", "unknown"):
             raise PaperInkError("有已写或未确认结果的填写块不能删除")
+        if item.locked:
+            raise PaperInkError("书写区已锁定，请先解锁")
         self._fills[item.page_number].remove(item)
 
     def _empty_snapshot(self):
@@ -783,12 +852,15 @@ class Document:
         left, top, w, h = item.x_mm, item.y_mm, item.width_mm, item.height_mm
         missing, overflow, placements, content = set(), False, [], []
         page_w, page_h = self.page_sizes_mm[item.page_number - 1]
+        corrections = correction_choices(item)
+        marks = {}
         placed_rows = []
         offset = 0
         limit = w - 1.2 * base + POSITION_TOLERANCE_MM
         for para in item.text.split("\n"):
             fmt = item.paragraphs.get(str(offset), {})
             row, used, start = [], 0.0, offset
+            tokens = []
             for ch in para:
                 pos = offset
                 offset += 2 if ord(ch) > 0xffff else 1
@@ -798,8 +870,7 @@ class Document:
                 scale = style.get("size", item.font_size_mm) / 6.85
                 spacing = style.get("gap", item.letter_spacing_mm)
                 if ch in (" ", "\t"):
-                    # Legacy documents ignore spaces at the start of a line.
-                    advance = 1.65 * scale * (2 if ch == "\t" else 1) if used else 0
+                    advance = 1.65 * scale * (2 if ch == "\t" else 1)
                     glyph = None
                 else:
                     key = style.get("font", item.font_key)
@@ -807,12 +878,36 @@ class Document:
                     if glyph is None:
                         missing.add(ch)
                     advance = (glyph.advance_mm if glyph else 6.85) * scale + 0.22 * scale
+                tokens.append((ch, pos, glyph, scale, advance, spacing))
+            # A draft and its rewrite wrap together. A pair can shrink to one letter.
+            index = 0
+            while index < len(tokens):
+                ch, pos, glyph, scale, advance, spacing = tokens[index]
+                if ch in (" ", "\t") and not used:
+                    advance = 0
                 before = row[-1][-1] if row else 0
-                if used and used + before + advance > limit and ch not in (" ", "\t"):
+                count, shift, total = 1, 0, advance
+                if glyph and pos in corrections:
+                    pair, strike_seed = corrections[pos]
+                    gap = item.simulation.get("gap", .6)
+                    if pair and index + 1 < len(tokens):
+                        nxt = tokens[index + 1]
+                        pair_width = advance + spacing + nxt[4]
+                        if nxt[2] and nxt[0].isalnum() and 2 * pair_width + gap <= limit:
+                            count, total = 2, pair_width
+                    shift = total + gap
+                    total += shift
+                if used and used + before + total > limit and ch not in (" ", "\t"):
                     placed_rows.append((row, used, start, pos, fmt))
                     row, used, start, before = [], 0.0, pos, 0
-                row.append((ch, pos, glyph, scale, used + before, advance, spacing))
-                used += before + advance
+                if shift:
+                    marks[pos] = (count, shift, strike_seed)
+                row.append((ch, pos, glyph, scale, used + before, advance + shift, spacing))
+                if count == 2:
+                    c, p, g, s, a, gap = tokens[index + 1]
+                    row.append((c, p, g, s, used + before + shift + advance + spacing, a, gap))
+                used += before + total
+                index += count
             placed_rows.append((row, used, start, offset, fmt))
             offset += 1
         y = top + 0.6 * base
@@ -837,10 +932,15 @@ class Document:
                 overflow = True
                 content.append({"kind": "unplaced_line", "text": "".join(t[0] for t in row if t[0] not in (" ", "\t"))})
             else:
+                pending = None
                 for ch, pos, glyph, s, dx, width, spacing in row:
                     if ch in (" ", "\t"):
                         continue
                     x = origin + dx
+                    if pos in marks:
+                        count, shift, strike_seed = marks[pos]
+                        x += shift
+                        pending = (len(placements), count, shift, strike_seed)
                     line_start = y + (tallest - s) * 6.85
                     if glyph is None:
                         content.append({"kind": "missing", "char": ch, "x_mm": round(x, 6), "baseline_mm": round(line_start + s * 6.85, 6)})
@@ -884,13 +984,31 @@ class Document:
                     placement = {
                         "kind": "glyph", "char": glyph.char, "glyph_id": glyph.glyph_id,
                         "font_key": glyph.font_key, "origin_mm": [round(x, 6), round(line_start, 6)],
-                        "scale": round(s, 9), "strokes_mm": strokes,
+                        "scale": round(s, 9), "row_top_mm": round(y, 6), "strokes_mm": strokes,
                         "bounds_mm": [round(min_x, 6), round(min_y, 6), round(max_x, 6), round(max_y, 6)],
                         "inside_block": inside_block, "inside_paper": inside_paper,
                     }
                     if variation is not None:
                         placement["variation"] = variation
                     placements.append(placement)
+                    if pending and len(placements) == pending[0] + pending[1]:
+                        first, count, shift, strike_seed = pending
+                        group = placements[first:]
+                        draft = corrected_strokes(group, shift, strike_seed, item.simulation)
+                        lead = group[0]
+                        lead["correction_count"] = count
+                        lead["strokes_mm"] = draft + lead["strokes_mm"]
+                        for stroke in draft:
+                            for px, py in stroke:
+                                valid_page = 0 <= px <= page_w and 0 <= py <= page_h
+                                valid_box = left <= px <= left + w and top <= py <= top + h
+                                lead["inside_paper"] &= valid_page
+                                lead["inside_block"] &= valid_box
+                                overflow |= not (valid_page and valid_box)
+                                bounds = lead["bounds_mm"]
+                                bounds[:] = [min(bounds[0], px), min(bounds[1], py),
+                                             max(bounds[2], px), max(bounds[3], py)]
+                        pending = None
                     glyph_index += 1
                     content.append({"kind": "glyph", "char": glyph.char, "x_mm": round(x, 6)})
             y += fmt.get("line", item.line_height_mm)
@@ -920,10 +1038,10 @@ class Document:
         return self._pen_down_paths(page_number, snap)
 
     def set_export_options(self, **changes) -> dict:
-        """Validate pen Z, raised return and explicit dot marking; never sends."""
+        """Validate motion and pen options without sending instructions."""
         from .machine import validate_dot_dwell_ms, validate_pen_down_mm, validate_return_to_start
-        if not changes or not changes.keys() <= {"pen_down_mm", "return_to_start", "dot_dwell_ms"}:
-            raise PaperInkError("只支持设置落笔 Z、抬笔返回纸面起点或单点停留打点")
+        if not changes or not changes.keys() <= {"pen_down_mm", "return_to_start", "dot_dwell_ms", "serpentine"}:
+            raise PaperInkError("出码选项无效")
         updated = dict(self.export_options)
         if "pen_down_mm" in changes:
             updated["pen_down_mm"] = round(validate_pen_down_mm(changes["pen_down_mm"]), 3)
@@ -931,24 +1049,60 @@ class Document:
             updated["return_to_start"] = validate_return_to_start(changes["return_to_start"])
         if "dot_dwell_ms" in changes:
             updated["dot_dwell_ms"] = validate_dot_dwell_ms(changes["dot_dwell_ms"])
+        if "serpentine" in changes:
+            if type(changes["serpentine"]) is not bool:
+                raise PaperInkError("弓形书写开关无效")
+            if changes["serpentine"]:
+                updated["serpentine"] = True
+            else:
+                updated.pop("serpentine", None)
         self.export_options = updated
         return dict(self.export_options)
 
     def export_job_options(self) -> dict:
         return dict(self.export_options)
 
-    def _pen_down_paths(self, page_number: int, snap: dict | None = None) -> list[dict]:
+    @staticmethod
+    def _ordered_glyphs(items, serpentine):
+        groups = []
+        for item in items:
+            if item["layout_state"] != "valid":
+                continue
+            glyphs = iter(item["layout"]["placements"])
+            for glyph in glyphs:
+                if not serpentine:
+                    yield item["id"], glyph
+                    continue
+                # Keep crossed-out copies and rewrites together, including two-letter edits.
+                group = [glyph]
+                if glyph.get("correction_count") == 2:
+                    other = next(glyphs, None)
+                    if other is None:
+                        raise PaperInkError("涂改排版不完整，请重新排版")
+                    group.append(other)
+                x, y = glyph["origin_mm"]
+                # Use the actual line top even when glyphs of different sizes share a row.
+                groups.append((glyph.get("row_top_mm", y), x, item["id"], group))
+        # Allow for a small vertical offset between independently drawn boxes.
+        rows = []
+        for entry in sorted(groups, key=lambda g: g[0]):
+            if not rows or entry[0] - rows[-1][0][0] > 1:
+                rows.append([])
+            rows[-1].append(entry)
+        for index, row in enumerate(rows):
+            for _, _, fill_id, group in sorted(row, key=lambda g: g[1], reverse=bool(index % 2)):
+                for glyph in group:
+                    yield fill_id, glyph
+
+    def _pen_down_paths(self, page_number: int, snap: dict | None = None, *, serpentine=False) -> list[dict]:
         if snap is None:
             snap = self.layout(page_number)
         paths = []
-        for item in snap["items"][0]["fill_items"]:
-            if item["layout_state"] != "valid":
-                continue
-            for glyph in item["layout"]["placements"]:
-                for stroke in glyph["strokes_mm"]:
-                    paths.append({"fill_id": item["id"], "page_number": page_number,
-                                  "glyph_id": glyph["glyph_id"], "char": glyph["char"],
-                                  "pen_down": True, "points_mm": stroke})
+        for fill_id, glyph in self._ordered_glyphs(snap["items"][0]["fill_items"], serpentine):
+            for stroke in glyph["strokes_mm"]:
+                paths.append({"fill_id": fill_id, "page_number": page_number,
+                              "glyph_id": glyph["glyph_id"], "char": glyph["char"],
+                              "pen_down": True, "points_mm": stroke})
         return paths
 
     def export_paths(self, page_number: int, review_only: bool = False) -> dict:
@@ -1029,13 +1183,13 @@ class Document:
             })
         return converted
 
-    def machine_plan(self, page_number: int) -> dict:
+    def machine_plan(self, page_number: int, *, serpentine=False) -> dict:
         """Return paper-frame coordinates for review; no port is opened."""
         self._check_page(page_number)
         snapshot = self.layout(page_number)
         cal = self.calibration(page_number)
         reasons = self.review_reasons(page_number)
-        page_paths = self._pen_down_paths(page_number, snapshot) if not reasons else []
+        page_paths = self._pen_down_paths(page_number, snapshot, serpentine=serpentine) if not reasons else []
         work = []
         if not reasons:
             for stroke in page_paths:
@@ -1099,9 +1253,15 @@ class Document:
         # always stored explicitly so reopening never turns it off silently.
         if export_options["dot_dwell_ms"] is None:
             del export_options["dot_dwell_ms"]
+        schema = STYLED_SCHEMA if any(i.runs or i.paragraphs or i.letter_spacing_mm
+                                      for items in self._fills.values() for i in items) else SCHEMA
+        if self.page_sizes_mm != self.pdf_page_sizes_mm or any(i.locked for items in self._fills.values() for i in items):
+            schema = PAPER_SCHEMA
+        if export_options.get("serpentine") or any(i.simulation for items in self._fills.values() for i in items):
+            schema = SIMULATION_SCHEMA
         return {
-            "schema": STYLED_SCHEMA if any(i.runs or i.paragraphs or i.letter_spacing_mm
-                                          for items in self._fills.values() for i in items) else SCHEMA,
+            "schema": schema,
+            **({"pdf_page_sizes_mm": copy.deepcopy(self.pdf_page_sizes_mm)} if schema in (PAPER_SCHEMA, SIMULATION_SCHEMA) else {}),
             "pdf_sha256": self.pdf_sha256, "page_count": self.page_count,
             "page_sizes_mm": copy.deepcopy(self.page_sizes_mm), "current_page": current_page,
             **({"suggested_origins": dict(self.suggested_origins)} if self.suggested_origins else {}),
@@ -1181,7 +1341,12 @@ class Document:
         recorded_catalog = project.get("catalog_sha256")
         if recorded_catalog != catalog.source_sha256 and recorded_catalog not in catalog.compatible_project_sha256s:
             raise PaperInkError("字体资产版本与工程保存时不同，禁止静默替换字形")
-        if project.get("page_sizes_mm") != doc.page_sizes_mm:
+        # Keep the PDF fingerprint and native dimensions independent of the physical sheet.
+        if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA):
+            if project.get("pdf_page_sizes_mm") != doc.pdf_page_sizes_mm:
+                raise PaperInkError("原始 PDF 页面尺寸与工程记录不一致")
+            doc.page_sizes_mm = doc.checked_sizes(project.get("page_sizes_mm"))
+        elif project.get("page_sizes_mm") != doc.page_sizes_mm:
             raise PaperInkError("页面尺寸与工程记录不一致，禁止套用旧版面")
         seen = set()
         for key, records in project.get("fills_by_page", {}).items():
@@ -1192,10 +1357,18 @@ class Document:
             items = []
             for record in records:
                 item = FillItem.from_dict(record)
+                for font in [item.font_key, *(style.get("font") for style in item.runs.values())]:
+                    if isinstance(font, str) and font.startswith("local-") and font not in catalog.fonts:
+                        raise PaperInkError("工程缺少本地字体，请先在字体库导入原字体文件后再打开")
                 if item.page_number != page or item.id in seen or not re.fullmatch(r"fill-\d{3,}", item.id):
                     raise PaperInkError("工程填写块的页号或标识无效")
                 if item.align not in ("left", "center", "right") or item.layout_state not in ("unplanned", "valid", "overflow", "missing") or item.write_state not in ("unplanned", "need_review", "written_atomic", "partial", "unknown"):
                     raise PaperInkError("工程填写块状态无效")
+                if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA):
+                    w, h = doc.page_sizes_mm[page - 1]
+                    if (min(item.x_mm, item.y_mm) < 0 or item.x_mm + item.width_mm > w + .001
+                            or item.y_mm + item.height_mm > h + .001):
+                        raise PaperInkError("书写区超出纸张范围")
                 seen.add(item.id)
                 items.append(item)
             doc._fills[page] = items
@@ -1221,7 +1394,7 @@ class Document:
             base_options = {"pen_down_mm", "return_to_start"}
             if (not isinstance(opts, dict) or not isinstance(opts.get("pen_down_mm"), (int, float))
                     or not isinstance(opts.get("return_to_start"), bool)
-                    or not base_options <= set(opts) <= base_options | {"dot_dwell_ms"}):
+                    or not base_options <= set(opts) <= base_options | {"dot_dwell_ms", "serpentine"}):
                 raise PaperInkError("工程出码设置格式无效")
             try:
                 doc.set_export_options(**opts)

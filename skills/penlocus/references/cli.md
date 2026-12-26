@@ -14,3 +14,28 @@ $cli = Join-Path $PWD 'penlocus-cli.exe'
 ```
 
 按顺序检查 UTF-8 JSON 的 ok 和 result，命令失败后先处理错误。用 `--help` 查看参数。工具名和参数的下划线换成连字符，必填的输入文件直接写在子命令后，check-glyphs 和 list-fonts 的工程用 --project 指定。用 --no-random-handwriting 关闭随机手写。CLI 渲染时必须给出新的 PNG 文件名。
+
+## 1.2.0 新增命令
+
+例中使用空白 B5，已有表格时继续使用它的 PDF。字体文件需已获准导入并放在工作目录中。只需预览已有字体时，先运行 list-fonts，使用返回的 key 即可。
+
+```powershell
+& $cli --workspace $job create-blank --preset B5 --output blank.plx
+& $cli --workspace $job set-paper-size blank.plx --width-mm 176 --height-mm 250 --output paper.plx
+$face = & $cli --workspace $job import-font --font-file strokes.json | ConvertFrom-Json
+if (-not $face.ok) { throw $face.error }
+$key = $face.result.font_key
+& $cli --workspace $job render-font --font-key $key --text 银杏 --output font.png
+& $cli --workspace $job check-glyphs --font-key $key --text 银杏
+```
+
+核对字形后再排版。下面以新工程的第一个书写区为例，实际 ID 取自返回的 block_id。
+
+```powershell
+& $cli --workspace $job add-block paper.plx --font-key $key --text 银杏 --x-mm 20 --y-mm 30 --width-mm 100 --height-mm 26 --output text.plx
+& $cli --workspace $job format-selection text.plx --block-id fill-001 --start 0 --end 1 --font-size-mm 8 --output styled.plx
+& $cli --workspace $job set-blocks-locked styled.plx --block-ids fill-001 --locked --output locked.plx
+& $cli --workspace $job set-export-options locked.plx --serpentine --output final.plx
+```
+
+多个 ID 用空格分开。解锁用 --no-locked，关闭弓形书写用 --no-serpentine。手写参数见[定位与排版](typography.md)，例如 --variation-seed 42、--random-correction、--correction-rate 5。未获授权不要导入字体、解锁、改设备设置或出码。

@@ -1,6 +1,12 @@
 'use strict';
 const $=id=>document.getElementById(id), ui=window.PersonalVisual, root=$('desk'), view=$('viewport'), sheet=$('sheet');
 const paths={
+ type:"M4 8V4h16v4M12 4v16M8 20h8",
+ settings:"M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10M7 4h4v4H7zM13 10h4v4h-4zM7 16h4v4H7z",
+ lock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+ unlock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0M12 14v3",
+ multi:"M3 5l2 2 4-4M12 5h9M3 12l2 2 4-4M12 12h9M3 19l2 2 4-4M12 19h9",
+ paper:"M4 2h16v20H4zM8 16l8-8m-5 0h5v5m-8-2v5h5",
  minimize:"M4 12H20",maximize:"M4 4H20V20H4Z",restore:"M4 8H16V20H4Z M8 8V4H20V16H16",
  down:"M6 9l6 6 6-6",left:"M15 5l-7 7 7 7",right:"M9 5l7 7-7 7",
  save:"M4 3h13l4 4v14H3V3zM8 3v6h8V3M7 21v-8h10v8",
@@ -34,6 +40,25 @@ function choice(i,title,subtitle,action){
 }
 function dialog(title,body){const d=ui.dialog(title,body);root.append(d);d.addEventListener('close',()=>d.remove());d.showModal();return d}
 let timer;
+const warningTimers=new WeakMap();
+function warn(text,dialog=null){
+ let node=$('canvasWarning');
+ if(dialog){
+  node=dialog.querySelector('.dialogWarning');
+  if(!node){
+   node=el('div','dialogWarning');node.setAttribute('role','alert');node.popover='manual';
+   dialog.append(node)
+  }
+  if(!node.matches(':popover-open'))node.showPopover();
+  const box=view.getBoundingClientRect();
+  node.style.top=box.top+16+'px';
+  node.style.left=box.left+box.width/2+'px';
+  node.style.maxWidth=Math.max(200,box.width-32)+'px'
+ }
+ clearTimeout(warningTimers.get(node));
+ node.textContent=text;node.classList.add('visible');
+ warningTimers.set(node,setTimeout(()=>node.classList.remove('visible'),2700))
+}
 function toast(text){clearTimeout(timer);$('toast').textContent=text;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,2300)}
 const rule=()=>el('hr','rule'), clamp=(n,a,b)=>Math.max(a,Math.min(b,n)),round=n=>Math.round(n*1000)/1000;
 let fonts=[],seq=0;
@@ -41,25 +66,66 @@ function make(text,x,y,w,h,size=6.5){return {id:++seq,text,x,y,w,h,size,line:14,
 let pages=[[]],page=0,selected=null,mode='edit',tool='pick',zoom=0,inkOnly=false;
 let anchors=[null],anchor=null,returnMode='edit',undo=[],redo=[],saved=JSON.stringify({pages,anchors}),lastKey='',lastTime=0,copy=null,drag=null,space=false;
 const selectedItem=()=>pages[page].find(b=>b.id===selected);
-function snapshot(){return {pages:structuredClone(pages),anchors:structuredClone(anchors),page,selected,pivot,more:[...more]}}
+function snapshot(){return {sizes:structuredClone(sizes),pages:structuredClone(pages),anchors:structuredClone(anchors),page,selected,pivot,more:[...more]}}
+// A new box is provisional until the first non-whitespace input.
+let pendingBox=null;
+function committedPages(){
+ if(!pendingBox)return pages;
+ return pages.map(items=>items.filter(b=>b.id!==pendingBox.id))
+}
+function discardPending(){
+ if(!pendingBox)return;
+ const {id,index}=pendingBox;
+ pendingBox=null;
+ pages[index]=pages[index].filter(b=>b.id!==id);
+ if(selected===id){selected=pivot=null;more=[];stopEdit()}
+ inkCache.delete(id)
+}
 function record(key='',before=snapshot()){
+ if(pendingBox)return;
  let now=performance.now();
  if(!key||key!==lastKey||now-lastTime>700){undo.push(before);if(undo.length>90)undo.shift()}
  redo=[];lastKey=key;lastTime=now;
 }
 function travel(back){
+ if(pendingBox){select(null);return}
  if(mode!=='edit')return;
  const from=back?undo:redo,to=back?redo:undo;if(!from.length)return;
- to.push(snapshot());let state=from.pop();pages=state.pages;anchors=state.anchors;page=state.page;selected=state.selected;more=state.more;pivot=state.pivot;lastKey='';tool='pick';render()
+ to.push(snapshot());let state=from.pop();pages=state.pages;anchors=state.anchors;cardMode=false;
+ if(JSON.stringify(sizes)!==JSON.stringify(state.sizes)){sizes=state.sizes;resetPageView()}
+ page=state.page;selected=state.selected;more=state.more;pivot=state.pivot;lastKey='';tool='pick';render()
 }
 function update(data,key=''){
  let b=selectedItem();if(mode!=='edit'||!b||Object.keys(data).every(k=>data[k]===b[k]))return;
+ if(blocked())return;
  record(key?b.id+':'+key:'');Object.assign(b,data);paint();sync()
 }
 
 let pivot=selected,more=[],editID=null,range=null,panX=0,panY=0,selectionSource=null;
 const chosen=b=>b.id===selected||more.includes(b.id);
 const group=()=>pages[page].filter(chosen);
+let cardMode=false;
+function blocked(items=group()){
+ if(!items.some(b=>b.locked))return false;
+ warn(items.length>1?'选区包含已锁定的书写区，请先解锁或取消勾选':'书写区已锁定，请先解锁');
+ return true
+}
+function toggleLock(){
+ const items=group();
+ if(mode!=='edit'||!items.length||pendingBox||drag)return;
+ const lock=!items.every(b=>b.locked);
+ record();stopEdit();
+ for(const item of items)item.locked=lock;
+ inspect();paint();sync()
+}
+function lockButton(){
+ const locked=!!selected&&group().every(b=>b.locked);
+ const button=ib('lockBlock',locked?'lock':'unlock',locked?'解锁书写区':'锁定书写区',toggleLock);
+ button.dataset.action=button.getAttribute('aria-label');
+ button.setAttribute('aria-pressed',String(locked));
+ button.disabled=!!pendingBox||!selected;
+ return button
+}
 const styleKeys=['font','size','gap'];
 const freshStyle={font:0,size:6.5,gap:0};
 const defaults=b=>Object.fromEntries(styleKeys.map(k=>[k,b[k]??freshStyle[k]]));
@@ -86,8 +152,14 @@ function common(k){
 }
 function format(data,historyKey=''){
  if(!selectedItem()||mode!=='edit')return;
+ if(blocked())return;
  record(historyKey);
- for(const b of group()){
+ applyFormat(group(),data);
+ paint();sync();
+ if(editID&&document.activeElement?.tagName==='BUTTON')inline.focus({preventScroll:true})
+}
+function applyFormat(blocks,data){
+ for(const b of blocks){
   const [a,z]=span(b);
   for(const [k,v] of Object.entries(data)){
    let p=k==='align'||k==='line',map=p?(b.paras??={}):(b.runs??={});
@@ -101,17 +173,21 @@ function format(data,historyKey=''){
    }
   }
  }
- paint();sync();
- if(editID&&document.activeElement?.tagName==='BUTTON')inline.focus({preventScroll:true})
 }
 function changeText(b,source){
  const before=b.text,after=source.value;
  if(before===after)return;
+ if(blocked([b])){source.value=before;return}
  let a=0,z=0;
  const caret=source.selectionEnd;
  while(a<Math.min(before.length,after.length,caret)&&before[a]===after[a])a++;
  while(z<Math.min(before.length,after.length)-a&&before.at(-1-z)===after.at(-1-z))z++;
- record(b.id+':text');
+ if(pendingBox?.id===b.id&&after.trim()){
+  const beforeBox=pendingBox.before;
+  pendingBox=null;
+  if($('lockBlock'))$('lockBlock').disabled=false;
+  record(b.id+':text',beforeBox)
+ }else record(b.id+':text');
  let diff=after.length-before.length;
  const runs={},paras={};
  const inherited=b.runs?.[scoped()?a:(a&&before[a-1]!=='\n'?a-1:a)];
@@ -131,30 +207,37 @@ function changeText(b,source){
 }
 function batch(data,key=''){
  if(!selectedItem())return;
+ if(blocked())return;
  record(key?selected+':'+key:'');
- for(const b of group())Object.assign(b,data);
+ for(const b of group())Object.assign(b,typeof data==='function'?data(b):data);
  paint();sync()
 }
 function add(b){
  if(pages[page].length>=150){toast('每页最多 150 个书写区');return}
- record();pages[page].push(b);select(b.id);beginEdit(b,0)
+ if(pendingBox)discardPending();
+ pendingBox={id:b.id,index:page,before:snapshot()};
+ pages[page].push(b);select(b.id);beginEdit(b,0)
 }
 function copyBlocks(items=group()){
+ if(pendingBox){toast('输入文字后即可复制书写区');return}
  copy=structuredClone(items);toast('已复制 '+items.length+' 个书写区 · Ctrl V 粘贴')
 }
 function duplicate(items=group(),at=null){
+ if(pendingBox){if(items===copy)select(null);else return}
  if(!items?.length||mode!=='edit')return;
  if(pages[page].length+items.length>150){toast('每页最多 150 个书写区');return}
  let x=Math.min(...items.map(b=>b.x)),y=Math.min(...items.map(b=>b.y));
  if(Math.max(...items.map(b=>b.x+b.w))-x>pw()+.001||Math.max(...items.map(b=>b.y+b.h))-y>ph()+.001){
   toast('选区比目标页面大，请先缩小书写区');return
  }
- let pasted=structuredClone(items).map(b=>({...b,id:++seq}));
+ let pasted=structuredClone(items).map(b=>({...b,id:++seq,locked:false}));
  record();shiftBlocks(pasted,pasted,at?at.x-x:4,at?at.y-y:7);
  pages[page].push(...pasted);select(pasted[0].id,pasted.slice(1).map(b=>b.id))
 }
 function remove(){
+ if(pendingBox){select(null);return}
  if(!selectedItem()||mode!=='edit')return;
+ if(blocked())return;
  record();pages[page]=pages[page].filter(b=>!chosen(b));select(null);toast('已删除书写区 · Ctrl Z 撤销')
 }
 function shiftBlocks(items,original,dx,dy){
@@ -175,7 +258,8 @@ function cursorAt(b,p){
  return nearest(l,p.x)
 }
 function ink(b,active=false){
- let {lines}=layout(b),out='',bg='',isActive=active&&b.id===selected&&mode==='edit';
+ const trial=active&&mode==='edit'?fontTrial.get(b):undefined;
+ let {lines,overflow}=layout(b,trial),out='',bg='',isActive=active&&b.id===selected&&mode==='edit';
  for(const l of lines){
   if(l.top+l.h>b.h+.01)continue;
   if(isActive&&scoped()&&range.a<l.z&&range.b>l.a){
@@ -184,15 +268,17 @@ function ink(b,active=false){
   }
 
  }
- out=drawInk(b);
- if(isActive&&editID===b.id&&!scoped()&&!layout(b).overflow){
+ out=drawInk(b,trial);
+ if(isActive&&editID===b.id&&!scoped()&&!overflow){
   let n=range?.a??0,l=lineAt(lines,n);
   out+='<path class="caret" d="M'+xOf(l,n)+' '+(l.y-l.h)+'v'+(l.h+1)+'" stroke-width=".55"/>'
  }
  return bg+'<g fill="#1d304c" stroke="#1d304c">'+out+'</g>'
 }
-function svg(p,pure=false,extra='',region='0 0 '+pw(p)+' '+ph(p),onlyPaper=false,active=false){
- return '<svg class="sheetSvg" viewBox="'+region+'" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'+(pure?'':backdrop(p,active||onlyPaper))+(onlyPaper?'':pages[p].map(b=>ink(b,active)).join(''))+extra+'</svg>'
+function svg(p,pure=false,extra='',region='0 0 '+pw(p)+' '+ph(p),lens=false,active=false){
+ const boxes=mode==='anchor'&&(active||lens)?pages[p].map(b=>
+  '<rect class="anchorBox" x="'+b.x+'" y="'+b.y+'" width="'+b.w+'" height="'+b.h+'"/>').join(''):'';
+ return '<svg class="sheetSvg" viewBox="'+region+'" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">'+(pure?'':backdrop(p,active||lens))+boxes+pages[p].map(b=>ink(b,active)).join('')+extra+'</svg>'
 }
 
 function mark(a){
@@ -202,11 +288,57 @@ function rect(e,b){
  Object.assign(e.style,{left:b.x*100/pw()+'%',top:b.y*100/ph()+'%',width:b.w*100/pw()+'%',height:b.h*100/ph()+'%'})
 }
 
+// Keep the decoded PDF image mounted across edits and preview changes.
+const paperImage=el('img','paperImage'),inkLayer=el('div','inkLayer');
+paperImage.alt='';
+sheet.append(paperImage,inkLayer);
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+const fadeTiming={duration:250,easing:'cubic-bezier(.3,0,.2,1)'};
+let shownPaper=null,previousPaper=null;
+function holdPaper(){
+ if(reducedMotion.matches)return;
+ if(previousPaper&&!previousPaper.dataset.fading)return;
+ previousPaper?.remove();
+ const old=el('div','outgoingPage',paperImage.cloneNode());
+ const ink=inkLayer.querySelector('.sheetSvg');
+ if(ink)old.append(ink.cloneNode(true));
+ const layer=el('div','previousPaper',old);
+ layer.inert=true;
+ previousPaper=layer;
+ sheet.append(layer);
+ // An opaque theme-colored layer separates the two pages, even on cache hits.
+ layer.outgoing=old.animate([{opacity:1},{opacity:0}],{
+  duration:165,easing:'ease-in',fill:'forwards'
+ }).finished
+}
+function releasePaper(){
+ const layer=previousPaper,ctx=source,i=page;
+ if(!layer||layer.dataset.fading||view.dataset.wait==='true'||layer.loading===i)return;
+ layer.loading=i;
+ const ready=shownPaper?paperImage.decode():Promise.resolve();
+ Promise.all([layer.outgoing,ready.catch(()=>{})]).then(()=>{
+  if(previousPaper!==layer||layer.loading!==i)return;
+  const done=()=>{layer.remove();if(previousPaper===layer)previousPaper=null};
+  if(reducedMotion.matches||source!==ctx||page!==i)return done();
+  layer.dataset.fading='true';
+  layer.animate([{opacity:1},{opacity:0}],{duration:205,delay:35,easing:'ease-out'}).finished.then(done,done)
+ })
+}
 function paint(){ensurePaper();scheduleLayout();
- sheet.innerHTML=svg(page,mode==='preview'&&inkOnly,mode==='anchor'?mark(anchor):anchors[page]?mark(anchors[page]):'',undefined,mode==='anchor',true);
+ const url=source?.images.get('p'+page);
+ if(url!==shownPaper){
+  shownPaper=url;
+  if(url)paperImage.src=url;else paperImage.removeAttribute('src')
+ }
+ releasePaper();
+ inkLayer.innerHTML=svg(page,true,mode==='anchor'?mark(anchor):mode==='edit'&&anchors[page]?mark(anchors[page]):'',undefined,false,true);
+
  if(mode==='edit')for(let b of pages[page]){
    let hit=el('div','hit'+(chosen(b)?' chosen':'')+(layout(b).overflow?' bad':'')+(b.id===editID?' typing':''));
    hit.dataset.id=b.id;rect(hit,b);
+   if(b.locked){
+    hit.classList.add('locked');hit.append(icon('lock'));inkLayer.append(hit);continue
+   }
    for(let k of ['n','e','s','w']){
     let edge=el('i','edge '+k);edge.dataset.dir=k;hit.append(edge)
    }
@@ -215,7 +347,7 @@ function paint(){ensurePaper();scheduleLayout();
     h.style.left=k.includes('w')?'0':k.includes('e')?'100%':'50%';
     h.style.top=k.includes('n')?'0':k.includes('s')?'100%':'50%';h.style.cursor=k+'-resize';hit.append(h)
    }
-   sheet.append(hit)
+   inkLayer.append(hit)
  }
  locateInput()
 }
@@ -226,17 +358,29 @@ function place(){
  sheet.style.left='calc(50% + '+panX+'px)';sheet.style.top='calc(50% + '+panY+'px)';locateInput();originCue()
 }
 
+function movePageFrame(){
+ const col=$('pages'),miniature=col.children[page]?.firstElementChild;
+ if(!miniature?.offsetWidth)return;
+ const box=miniature.getBoundingClientRect(),bounds=col.getBoundingClientRect();
+ col.style.setProperty('--frame-x',box.left-bounds.left-col.clientLeft+col.scrollLeft+'px');
+ col.style.setProperty('--frame-y',box.top-bounds.top-col.clientTop+col.scrollTop+'px');
+ col.style.setProperty('--frame-w',box.width+'px');
+ col.style.setProperty('--frame-h',box.height+'px')
+}
+new ResizeObserver(movePageFrame).observe($('pages'));
 function pagesView(){
  const col=$('pages');col.replaceChildren();
  pages.forEach((blocks,i)=>{
   let b=ui.button('',()=>go(i));b.className='thumbnail';b.setAttribute('aria-label','第 '+(i+1)+' 页');b.setAttribute('aria-current',String(i===page));
   b.append(el('span','mini'),el('span','pageno',String(i+1)));col.append(b);mini(i)
  });
- watchPages(col);if(col.children[page])col.children[page].scrollIntoView({block:'nearest'})
+ watchPages(col);
+ movePageFrame();
+ col.children[page]?.scrollIntoView({block:'nearest',behavior:reducedMotion.matches?'instant':'smooth'})
 }
 function mini(i){
  let button=$('pages').children[i];if(!button)return;
- button.firstElementChild.style.aspectRatio=pw(i)+' / '+ph(i);button.firstElementChild.innerHTML=svg(i,mode==='preview'&&inkOnly);
+ button.firstElementChild.style.aspectRatio=pw(i)+' / '+ph(i);button.firstElementChild.innerHTML=svg(i);
  let num=button.lastChild;num.textContent=i+1;
  if(anchors[i])button.firstElementChild.append(el('span','originDot',icon('target')));
  if(pages[i].length){let dot=el('i','');if(pages[i].some(b=>layout(b).overflow))dot.style.background='var(--error)';num.append(dot)}
@@ -248,7 +392,30 @@ function fit(){
  sheet.style.width=pw()*ratio+'px';sheet.style.height=ph()*ratio+'px';$('zoom').textContent=Math.round(ratio*25.4/96*100)+'%';
  place()
 }
+let zoomFrame=0,zoomTarget=0;
+function stopZoom(){
+ cancelAnimationFrame(zoomFrame);zoomFrame=0
+}
+function smoothZoom(factor){
+ const start=sheet.getBoundingClientRect().width*25.4/96/pw();
+ const fromX=panX,fromY=panY,begin=performance.now();
+ const pad=parseInt(getComputedStyle(view).padding)*2;
+ const auto=Math.max(.18,Math.min((view.clientHeight-pad)/ph(),(view.clientWidth-pad)/pw()))*25.4/96;
+ const target=factor?clamp((zoomFrame?zoomTarget:start)*factor,.25,3.5):factor===0?auto:1;
+ stopZoom();zoomTarget=target;
+ const ratio=factor?target/start:0;
+ function step(now){
+  const t=reducedMotion.matches?1:clamp((now-begin)/240,0,1),v=1-(1-t)**3;
+  zoom=t===1&&factor===0?0:start+(target-start)*v;
+  panX=fromX*(1+(ratio-1)*v);panY=fromY*(1+(ratio-1)*v);
+  fit();
+  zoomFrame=t<1?requestAnimationFrame(step):0
+ }
+ step(begin)
+}
+view.addEventListener('pointerdown',stopZoom,true);
 function magnify(delta,event){
+ stopZoom();
  let r=sheet.getBoundingClientRect(),v=view.getBoundingClientRect();
  let x=event?event.clientX:v.left+v.width/2,y=event?event.clientY:v.top+v.height/2;
  let rx=(x-r.left)/r.width,ry=(y-r.top)/r.height;
@@ -283,7 +450,8 @@ function markRange(a,z=a){
  inline.setSelectionRange(Math.min(a,z),Math.max(a,z),a>z?'backward':'forward');readSelection(inline)
 }
 function beginEdit(b,n=b.text.length){
- if(more.length||selected!==b.id)select(b.id);
+ if(blocked([b]))return;
+ if(cardMode||more.length||selected!==b.id)select(b.id);
  editID=b.id;inline.hidden=false;inline.value=b.text;
  inline.focus({preventScroll:true});markRange(n);sync()
 }
@@ -306,9 +474,24 @@ function syncControls(){
   c.disabled=!active;
   if(c.dataset.key)c.setAttribute('aria-pressed',String(active&&(c.dataset.key==='align'?common('align')===c.dataset.val:common(c.dataset.key)===true)))
  }
+ const bar=$('formatTools');
+ if(bar){
+  const activeId=bar.querySelector('[aria-pressed=true]')?.id||'';
+  if(activeId!==bar.dataset.activeId){
+   bar.dataset.activeId=activeId;
+   positionIndicator(bar)
+  }
+ }
  if(!b||!$('font'))return;
  for(let k of ['font','size','gap','line']){
-  const c=$(k);if(!c||c===document.activeElement)continue;
+  const c=$(k);if(!c)continue;
+  if(k==='font'){
+   const value=common(k);
+   c.value=value??'';
+   c.firstElementChild.textContent=fonts[value]??'混合';
+   continue
+  }
+  if(c===document.activeElement)continue;
   const v=common(k);c.value=v??'';c.placeholder='混合'
  }
  if($('length'))$('length').textContent=scoped()?'已选 '+Array.from(b.text.slice(range.a,range.b)).length+' 字':Array.from(b.text.replace(/\s/g,'')).length+' 字';
@@ -341,26 +524,199 @@ function toggle(title,on,fn){
  const input=el('input','');input.type='checkbox';input.checked=on;input.setAttribute('aria-label',title);input.onchange=()=>fn(input.checked);
  return el('label','switch',input,el('i',''))
 }
+const foldObserver=new ResizeObserver(entries=>{
+ for(const {target:d} of entries){
+  if(!d.open||!d.isConnected)continue;
+  const panel=$('content'),bottom=d.getBoundingClientRect().bottom-panel.getBoundingClientRect().bottom;
+  if(bottom>0)panel.scrollTop+=bottom+8
+ }
+});
 function fold(title,...children){
  const d=el('details','pv-fold',el('summary','',title),...children);
- d.ontoggle=()=>{if(d.open)d.scrollIntoView({block:'nearest'})};return d
+ foldObserver.observe(d);
+ return d
 }
 
+// Trial layouts are isolated from the document, undo history and export cache.
+const fontTrial=new Map(),fontList=el('div','');
+fontList.id='fontList';fontList.hidden=true; fontList.tabIndex=-1;
+fontList.setAttribute('role','listbox');fontList.setAttribute('aria-label','字体');
+root.append(fontList);
+let trialTimer,trialVersion=0,trialIndex=-1,trialRequest=null;
+function clearFontTrial(restore=true){
+ clearTimeout(trialTimer);trialVersion++;trialIndex=-1;
+ fontList.removeAttribute('aria-activedescendant');
+ fontList.querySelector('.trial')?.classList.remove('trial');
+ if(restore&&fontTrial.size){fontTrial.clear();redrawFontTrial()}
+}
+function redrawFontTrial(){
+ // Keep the hit targets intact when dismissing the list with a canvas click.
+ if(mode==='edit'&&inkLayer.firstElementChild)
+  inkLayer.firstElementChild.outerHTML=svg(page,true,mark(anchors[page]),undefined,false,true)
+}
+function tryFont(index){
+ if(index===trialIndex||fontList.hidden)return;
+ const unchanged=index===common('font');
+ clearFontTrial(unchanged);
+ trialIndex=index;
+ const item=fontList.children[index];
+ item.classList.add('trial');fontList.setAttribute('aria-activedescendant',item.id);
+ if(unchanged)return;
+ const version=trialVersion;
+ trialTimer=setTimeout(async()=>{
+  // The desktop layout worker is serial. Skip obsolete hovers before queuing more work.
+  if(trialRequest)await trialRequest.catch(()=>{});
+  if(version!==trialVersion)return;
+  const originals=group().filter(b=>b.text.trim());
+  if(!originals.length)return;
+  const blocks=structuredClone(originals);
+  applyFormat(blocks,{font:index});
+  try{
+   trialRequest=requestNative('layout',{version:source.version,page:page+1,size:sizes[page],blocks});
+   const results=await trialRequest;
+   if(version!==trialVersion)return;
+   originals.forEach((b,i)=>fontTrial.set(b,{...results[i],x:b.x,y:b.y}));
+   redrawFontTrial()
+  }catch(error){
+   if(version===trialVersion){clearFontTrial();toast('无法预览该字体')}
+  }finally{trialRequest=null}
+ },65)
+}
+function closeFontList(){
+ if(fontList.hidden)return;
+ fontList.hidden=true;
+ $('font')?.setAttribute('aria-expanded','false');
+ clearFontTrial()
+}
+function chooseFont(index){
+ closeFontList();
+ $('font')?.focus({preventScroll:true});
+ if(index!==common('font'))format({font:index})
+}
+function toggleFontList(){
+ if(!fontList.hidden){closeFontList();return}
+ const trigger=$('font'),value=common('font');
+ fontList.replaceChildren(...fonts.map((name,i)=>{
+  const item=el('div','',name);
+  item.id='fontOption'+i;item.setAttribute('role','option');
+  item.setAttribute('aria-selected',String(i===value));
+  item.onpointerenter=()=>tryFont(i);
+  item.onclick=()=>chooseFont(i);
+  return item
+ }));
+ openOptions(trigger,fontList,value??0)
+}
+function openOptions(trigger,list,index){
+ const rect=trigger.getBoundingClientRect();
+ const below=innerHeight-rect.bottom,above=rect.top,up=below<240&&above>below;
+ Object.assign(list.style,{left:rect.left+'px',width:rect.width+'px',
+  maxHeight:Math.min(330,Math.max(50,(up?above:below)-14))+'px',
+  top:up?'auto':rect.bottom+4+'px',bottom:up?innerHeight-rect.top+4+'px':'auto'});
+ trigger.setAttribute('aria-expanded','true');
+ if(list.popover)list.showPopover();else list.hidden=false;
+ list.focus({preventScroll:true});
+ list.children[index]?.scrollIntoView({block:'nearest'})
+}
+fontList.onpointerleave=()=>clearFontTrial();
+fontList.onpointerdown=e=>e.preventDefault();
+fontList.onkeydown=e=>{
+ const key=e.key;
+ e.stopPropagation();
+ if(key==='Tab'){closeFontList();$('font')?.focus({preventScroll:true});return}
+ e.preventDefault();
+ if(key==='Escape'){closeFontList();$('font')?.focus({preventScroll:true});return}
+ if(key==='Enter'||key===' '){if(trialIndex>=0)chooseFont(trialIndex);return}
+ if(!['Home','End','ArrowUp','ArrowDown'].includes(key))return;
+ const i=trialIndex<0?common('font')??0:trialIndex;
+ const next=key==='Home'?0:key==='End'?fonts.length-1:clamp(i+(key==='ArrowDown'?1:-1),0,fonts.length-1);
+ tryFont(next);fontList.children[next]?.scrollIntoView({block:'nearest'})
+};
+document.addEventListener('pointerdown',e=>{
+ if(!fontList.hidden&&!fontList.contains(e.target)&&!$('font')?.contains(e.target))closeFontList()
+},true);
+window.addEventListener('blur',closeFontList);
+window.addEventListener('resize',closeFontList);
+$('content').addEventListener('scroll',closeFontList);
+
+function slider(name,id,value,change,min=0,max=100,step=1,unit='%'){
+ const input=el('input','');input.type='range';input.id=id;input.min=min;input.max=max;
+ input.step=step;input.value=value;input.setAttribute('aria-label',name);
+ const output=el('output','',value+unit);output.htmlFor=id;
+ const caption=el('label','pv-muted',name);caption.htmlFor=id;
+ input.oninput=()=>{output.value=input.value+unit;change(+input.value)};
+ input.setAttribute('aria-description','滚轮向上增大，向下减小，每格 '+step+unit+'。');
+ input.addEventListener('wheel',event=>{
+  if(!event.deltaY||event.ctrlKey||event.metaKey||busy||input.disabled||input.closest('[inert]'))return;
+  event.preventDefault();
+  const before=input.value;
+  if(event.deltaY<0)input.stepUp();else input.stepDown();
+  if(input.value!==before)input.dispatchEvent(new Event('input',{bubbles:true}))
+ },{passive:false});
+ return row(caption,input,output)
+}
+function simulationSettings(b){
+ if(blocked())return;
+ const settings=b.simulation||{},changes={},strengths=b.strengths?.slice()||Array(5).fill(b.power);
+ const changed=new Set();
+ const ink=['字高变化','字宽变化','倾斜角度','笔画偏移','笔画弯曲'].map((name,i)=>
+  slider(name,'variation'+i,strengths[i],v=>{strengths[i]=v;changed.add(i)}));
+ const d=dialog('手写模拟参数',col(
+  el('strong','','随机笔迹'),...ink,rule(),el('strong','','随机涂改'),
+  slider('连续涂改两字的概率','pairChance',settings.pair??30,v=>changes.pair=v),
+  slider('划线位置','strikeHeight',settings.height??50,v=>changes.height=v,25,75),
+  slider('重写间隔','rewriteGap',settings.gap??.6,v=>changes.gap=v,0,5,.1,' mm'),
+  row(btn('取消',()=>d.close()),btn('应用参数',()=>{
+   d.close();
+   if(!changed.size&&!Object.keys(changes).length)return;
+   batch(item=>{
+    const data={};
+    if(changed.size){
+     data.strengths=item.strengths?.slice()||Array(5).fill(item.power);
+     for(const i of changed)data.strengths[i]=strengths[i];
+     data.power=round(data.strengths.reduce((a,b)=>a+b,0)/5)
+    }
+    if(Object.keys(changes).length)data.simulation={...item.simulation,...changes};
+    return data
+   });
+   inspect();sync()
+  },true))
+ ));
+ d.classList.add('simulationDialog')
+}
+function simulationPanel(b){
+ const settings=b.simulation||{};
+ const adjust=(key,value,history='')=>batch(item=>({simulation:{...item.simulation,[key]:value}}),history);
+ const freshSeed=()=>Math.floor(Math.random()*2147483648);
+ function section(title,enabled,change,reroll,...controls){
+  const body=el('div','simulationSliders',col(...controls));
+  body.inert=!enabled;
+  const roll=ib('','roll',title==='随机笔迹'?'换一组笔迹':'换一组涂改',reroll);
+  roll.dataset.action=roll.getAttribute('aria-label');roll.disabled=!enabled;
+  const sw=toggle(title,enabled,on=>{
+   change(on);body.inert=!on;roll.disabled=!on
+  });
+  return el('div','simulationSection',row(el('span','',title),el('div','line',roll,sw)),body)
+ }
+ const panel=col(
+  row(el('strong','','手写模拟'),ib('simulationSettings','settings','手写模拟参数',()=>simulationSettings(b))),
+  section('随机笔迹',b.random,on=>batch({random:on}),()=>batch({seed:freshSeed()}),
+   slider('强度','inkPower',b.power,v=>batch({power:v,strengths:undefined},'power'))),
+  section('随机涂改',!!settings.correct,on=>adjust('correct',on),()=>adjust('seed',freshSeed()),
+   slider('强度','strikePower',settings.strength??50,v=>adjust('strength',v,'strength')),
+   slider('频率','strikeFrequency',settings.rate??5,v=>adjust('rate',v,'rate')))
+ );
+ panel.classList.add('simulation');return panel
+}
 function showEditor(b){
  const c=$('content'),act=$('actions'),multiple=more.length>0;
  $('title').textContent=multiple?'已选 '+(more.length+1)+' 个书写区':'书写属性';
- act.append(ib('copyBlock','copy','复制书写区',()=>copyBlocks()),ib('delete','trash','删除书写区 · Delete',remove));
+ act.append(lockButton(),ib('copyBlock','copy','复制书写区',()=>copyBlocks()),ib('delete','trash','删除书写区 · Delete',remove));
  let text=el('textarea','pv-input');text.value=b.text;text.id='text';text.rows=3;text.maxLength=20000;text.spellcheck=false;text.placeholder='输入要补写的文字';watch(text);
  const count=el('span','pv-muted');count.id='length';
- const warning=el('span','danger');warning.id='warning';
- let ft=ui.select('字体',fonts.map((s,i)=>({label:s,value:i})),b.font,v=>format({font:+v}));
- ft.id='font';const mixed=new Option('混合','');mixed.disabled=true;ft.prepend(mixed);
- ft.dataset.pvTip='选择书写字体';
- const rangeSlider=el('input','');rangeSlider.type='range';rangeSlider.min=0;rangeSlider.max=100;rangeSlider.value=b.power;rangeSlider.setAttribute('aria-label','手写变化强度');
- let output=el('output','',b.power+'%');
- rangeSlider.oninput=()=>{output.value=rangeSlider.value+'%';batch({power:+rangeSlider.value,strengths:undefined},'power')};
- let roll=btn('换一组笔迹',()=>batch({seed:1+Math.floor(Math.random()*1e5)}));roll.prepend(icon('roll'));
- let variations=col(row(el('span','pv-muted','强度'),rangeSlider,output),roll);variations.hidden=!b.random;
+ const ft=btn('',toggleFontList);
+ ft.id='font';ft.className='pv-select';ft.append(el('span','clip',fonts[b.font]),icon('down'));
+ ft.setAttribute('aria-haspopup','listbox');ft.setAttribute('aria-expanded','false');
+ ft.setAttribute('aria-controls','fontList');
  let fields=el('div','fields');
  function coords(){
   fields.replaceChildren(...[['X', 'x',0,pw()-b.w],['Y','y',0,ph()-b.h],['宽度','w',4,pw()-b.x],['高度','h',5,ph()-b.y]].map(([label,k,min,max])=>dimension(label,b[k],min,max,v=>{update({[k]:v});coords()},'mm','field'+k)))
@@ -397,32 +753,136 @@ function showEditor(b){
   return field
  }
  const bar=el('div','');bar.id='formatTools';formatBar(bar);
- c.append(warning,el('label','stack','字体',ft),
+ c.append(el('label','stack','字体',ft),
   el('div','fields metrics',metric('字体大小','size',2,20),metric('字间距','gap',0,12),metric('行距','line',2,40)),bar,
-  rule(),col(row(el('strong','','随机手写'),toggle('随机手写',b.random,v=>{batch({random:v});variations.hidden=!v})),variations));
- if(!multiple)c.append(rule(),fold('位置与尺寸',fields))
+  rule(),simulationPanel(b));
+ if(!multiple)c.append(rule(),fold('位置与尺寸',fields));
+ if(group().some(o=>o.locked)){
+  c.classList.add('readOnly');
+  for(const node of c.querySelectorAll('textarea,input,button')){
+   node.setAttribute('aria-disabled','true');
+   if(node.matches('textarea,input[type=number]'))node.readOnly=true;
+   else if(node.type==='checkbox')node.disabled=true
+  }
+ }
 }
 
 
-function inspect(){
- let c=$('content'),act=$('actions'),b=selectedItem();c.replaceChildren();act.replaceChildren();c.scrollTop=0;
- if(mode==='anchor'){anchorPane();return}
- if(mode==='edit')act.append(ib('paneClose','close','关闭属性',()=>{sideOpen=false;$('inspect').hidden=true}));
- if(mode==='preview')return;
- if(b){showEditor(b);return}
- $('title').textContent='本页书写区';act.append(ui.status(String(pages[page].length)));
- let items=readingOrder().map((item,i)=>ui.card({title:item.text.trim().slice(0,24)||'空白书写区',preview:layout(item).overflow?problemText(item):round(item.w)+' × '+round(item.h)+' mm',state:layout(item).overflow?'pending':'normal',onOpen:()=>{select(item.id);sheet.querySelector('.chosen')?.scrollIntoView({block:'nearest',inline:'nearest'})}}));
+// Keep disclosure and text copying available, and explain attempted changes.
+function guardControls(e){
+ if(!$('content').classList.contains('readOnly'))return;
+ if(e.type==='wheel'&&!e.target.closest('.metrics .dim,input[type=range]'))return;
+ if(!e.target.closest('button,textarea,input,.dim,.switch'))return;
+ if(e.type==='keydown'){
+  if(['Tab','Escape','Control','Shift','Alt','Meta'].includes(e.key))return;
+  if((e.ctrlKey||e.metaKey)&&['a','c','s','z','y','k','o'].includes(e.key.toLowerCase()))return;
+  if(e.target.matches('textarea')&&e.key.startsWith('Arrow'))return
+ }
+ if(e.type==='pointerdown'&&!e.target.matches('input[type=range]'))return;
+ if(e.type==='click'&&e.target.matches('textarea'))return;
+ e.preventDefault();e.stopImmediatePropagation();blocked()
+}
+for(const event of ['pointerdown','click','keydown','wheel','beforeinput','paste','cut'])
+ $('content').addEventListener(event,guardControls,{capture:true,passive:false});
 
+const indicatorObserver=new ResizeObserver(entries=>{
+ for(const {target} of entries)positionIndicator(target)
+});
+function positionIndicator(bar){
+ const active=bar.querySelector('[aria-pressed=true]');
+ if(!active||!active.offsetWidth){bar.removeAttribute('data-indicator');return}
+ const box=active.getBoundingClientRect(),parent=bar.getBoundingClientRect(),style=getComputedStyle(bar);
+ bar.style.setProperty('--indicator-x',box.left-parent.left-parseFloat(style.borderLeftWidth)+'px');
+ bar.style.setProperty('--indicator-y',box.top-parent.top-parseFloat(style.borderTopWidth)+'px');
+ bar.style.setProperty('--indicator-w',box.width+'px');
+ bar.style.setProperty('--indicator-h',box.height+'px');
+ bar.dataset.indicator='on'
+}
+indicatorObserver.observe($('modes'));
+// Fade the old controls over the live panel without moving either layout.
+function fadeProperties(content){
+ const panel=content.parentElement;
+ root.querySelector('.previousProperties')?.remove();
+ panel.getAnimations().find(a=>a.id==='propertiesIn')?.cancel();
+ if(reducedMotion.matches||!panel.offsetHeight||panel.hidden)return;
+ const old=panel.cloneNode(true),box=panel.getBoundingClientRect();
+ old.inert=true;
+ old.classList.add('previousProperties');
+ for(const node of [old,...old.querySelectorAll('[id]')]){
+  node.dataset.copy=node.id;node.removeAttribute('id')
+ }
+ Object.assign(old.style,{top:box.top+'px',left:box.left+'px',width:box.width+'px',height:box.height+'px'});
+ root.append(old);
+ old.querySelector('.content').scrollTop=content.scrollTop;
+ const remove=()=>old.remove();
+ old.animate([{opacity:1},{opacity:0}],{duration:145,easing:'ease-in'}).finished.then(remove,remove);
+ panel.animate([{opacity:0},{opacity:1}],{
+  id:'propertiesIn',duration:190,delay:115,fill:'backwards',easing:'ease-out'
+ })
+}
+function inspect(){
+ closeFontList();
+ // Keep the outgoing panel populated until it slides out.
+ if(mode==='preview')return;
+ let c=$('content'),act=$('actions'),b=selectedItem();
+ const identity=cardMode?'cards/'+page:[mode,page,b?.id,...more].join('/');
+ const scroll=identity===c.dataset.identity?c.scrollTop:0;
+ if(c.dataset.identity&&c.dataset.identity!==identity)fadeProperties(c);
+ c.dataset.identity=identity;
+ if($('formatTools'))indicatorObserver.unobserve($('formatTools'));
+ foldObserver.disconnect();
+ c.classList.remove('readOnly');c.replaceChildren();act.replaceChildren();c.scrollTop=0;
+ if(mode==='anchor'){anchorPane();return}
+ if(b&&!cardMode){showEditor(b);indicatorObserver.observe($('formatTools'));return}
+ $('title').textContent='本页书写区';
+ const multi=ib('multiSelect','multi',cardMode?'退出多选':'多选书写区',()=>{
+  if(cardMode)select(null);
+  else{cardMode=true;inspect();sync()}
+ });
+ multi.disabled=!pages[page].length;multi.setAttribute('aria-pressed',String(cardMode));
+ act.append(multi);
+ if(cardMode){
+  const del=ib('delete','trash','删除书写区',remove);del.disabled=!b;
+  act.append(lockButton(),del)
+ }
+ const items=readingOrder().map(item=>{
+  const card=ui.card({title:item.text.trim().slice(0,24)||'空白书写区',
+   preview:round(item.w)+' × '+round(item.h)+' mm',state:layout(item).overflow?'pending':'normal',
+   onOpen:e=>{
+    if(cardMode){
+     extendSelection(item.id,e,true);
+     $('content').querySelector('[data-block="'+item.id+'"]')?.focus({preventScroll:true})
+    }else{
+     select(item.id);sheet.querySelector('.chosen')?.scrollIntoView({block:'nearest',inline:'nearest'})
+    }
+   }});
+  card.dataset.block=item.id;
+  if(item.locked){card.firstChild.append(icon('lock'));card.setAttribute('aria-label',card.textContent+'，已锁定')}
+  if(cardMode)card.setAttribute('aria-pressed',String(chosen(item)));
+  return card
+ });
  if(items.length)c.append(ui.well(...items));
- else c.append(el('span','pv-muted','在纸上拖动，画出第一个书写区。'))
+ else c.append(el('span','pv-muted','在纸上拖动，画出第一个书写区。'));
+ c.scrollTop=scroll
+}
+document.addEventListener('pointerdown',e=>{
+ if(!cardMode||e.button!==0||e.target.closest('button,.hit,input,dialog,#context'))return;
+ if(!view.contains(e.target))select(null)
+},true);
+let lastProblem='';
+function syncProblem(){
+ const bad=mode==='edit'&&group().find(b=>layout(b).overflow);
+ const key=bad?bad.id+':'+problemText(bad):'';
+ if(key&&key!==lastProblem)warn(problemText(bad));
+ lastProblem=key
 }
 function sync(){
  $('undo').disabled=!undo.length||mode!=='edit';$('redo').disabled=!redo.length||mode!=='edit';
  $('dirty').textContent=dirtyLabel();
  $('info').textContent=mode==='anchor'?(anchor?'已选书写原点':'请选择书写原点'):mode==='preview'?'只读预览':tool==='add'?'拖出书写区':pages[page].length+' 个书写区';
  let b=selectedItem();
- if(b&&$('warning')){
-  $('warning').hidden=!group().some(o=>layout(o).overflow);$('warning').textContent=problemText(group().find(o=>layout(o).overflow));
+ syncProblem();
+ if(b){
   for(let k of ['x','y','w','h'])if($('field'+k)&&document.activeElement!==$('field'+k))$('field'+k).value=b[k]
  }
  syncControls();mini(page)
@@ -430,22 +890,36 @@ function sync(){
 function setTool(t){
  tool='pick';view.dataset.tool=space?'hand':mode==='anchor'?'anchor':mode==='preview'?'hand':'pick';sync()
 }
-function render(){stopEdit();hideMenu();tap=null;
+function setPreviewLayer(pure){
+ inkOnly=pure;
+ root.dataset.layer=pure?'ink':'paper';
+ const bar=$('modes');
+ Array.from(bar.children).forEach((button,i)=>button.setAttribute('aria-pressed',String(!!i===pure)));
+ positionIndicator(bar);
+ if(!pure)ensurePaper()
+}
+function render(){stopZoom();stopEdit();hideMenu();tap=null;
+ const previous=root.dataset.mode;
+ root.dataset.layer=mode==='preview'&&inkOnly?'ink':'paper';
  root.dataset.mode=mode;$('toggleRail').hidden=mode==='anchor';
- let preview=mode==='preview',align=mode==='anchor',m=$('modes');m.replaceChildren();m.className='group';
+ let preview=mode==='preview',align=mode==='anchor',m=$('modes');m.className='group';
  const pr=$('preview');pr.replaceChildren(icon(preview?'edit':'eye'),el('span','txt',preview?'返回编辑':'预览'));label(pr,preview?'返回编辑 · Esc':'预览');pr.disabled=align;
  $('export').disabled=align;$('files').disabled=align;$('save').disabled=align;$('side').hidden=preview||align;
  if(preview){
-  ['叠加预览','纯墨迹'].forEach((name,i)=>{let b=btn(name,()=>{inkOnly=!!i;render()});b.setAttribute('aria-pressed',String(!!i===inkOnly));m.append(b)})
- } originTools($('originTools'),align);
- $('importBtn').disabled=$('projectBtn').disabled=align;
+  if(!m.childElementCount)m.append(btn('叠加预览',()=>setPreviewLayer(false)),btn('纯墨迹',()=>setPreviewLayer(true)));
+  setPreviewLayer(inkOnly)
+ }else{m.replaceChildren();m.removeAttribute('data-indicator')}
+ originTools($('originTools'),align);
+ $('importBtn').disabled=$('projectBtn').disabled=$('libraryBtn').disabled=align;
  $('count').textContent=pages.length;$('total').textContent=' / '+pages.length;
- document.querySelector('.paperSize').textContent=(source?.blank?'A4 · ':'')+Number(pw().toFixed(1))+' × '+Number(ph().toFixed(1))+' mm';
+ document.querySelector('.paperSize').textContent=paperLabel(pw(),ph());
  modeStyle.textContent='@page{size:'+pw()+'mm '+ph()+'mm;margin:0}@media print{#desk #print{width:'+pw()+'mm;height:'+ph()+'mm}}';
  $('page').value=page+1;$('page').disabled=align;$('toggleRail').disabled=align;
  $('prev').disabled=align||page===0;$('next').disabled=align||page===pages.length-1;
  $('rail').hidden=align||!railOpen;$('inspect').hidden=preview||(!align&&!sideOpen);
  pagesView();inspect();paint();setTool(tool);fit();
+ if(previous&&previous!==mode&&!reducedMotion.matches)
+  $('leftTools').animate([{opacity:.7},{opacity:1}],fadeTiming);
 }
 let railOpen=innerWidth>940,sideOpen=innerWidth>740,priorSelection=null;
 
@@ -459,7 +933,8 @@ function readingOrder(){
  }
  return rows.flatMap(r=>r.sort((a,b)=>a.x-b.x||a.y-b.y||a.id-b.id))
 }
-function extendSelection(id,e){
+function extendSelection(id,e,cards=false){
+ if(pendingBox){select(id===pendingBox.id?null:id);return}
  const order=readingOrder().map(o=>o.id),ids=new Set(group().map(o=>o.id));
  const ctrl=e.ctrlKey||e.metaKey;
  let base=order.includes(pivot)?pivot:(selected??id);
@@ -472,9 +947,12 @@ function extendSelection(id,e){
   base=id
  }
  const lead=ids.has(id)?id:ids.has(selected)?selected:([...ids].at(-1)??null);
- ids.delete(lead);select(lead,[...ids],base);tap=null;view.focus({preventScroll:true})
+ ids.delete(lead);select(lead,[...ids],base,cards);tap=null;if(!cards)view.focus({preventScroll:true})
 }
-function select(id,others=[],base=id){pivot=base;stopEdit();more=others;lastKey="";
+function select(id,others=[],base=id,cards=false){
+ cardMode=cards;
+ if(pendingBox&&pendingBox.id!==id)discardPending();
+ pivot=base;stopEdit();more=others;lastKey="";
  selected=id;
  if(id&&innerWidth>740&&sideOpen){sideOpen=true;$('inspect').hidden=false}
  inspect();paint();sync()
@@ -482,18 +960,20 @@ function select(id,others=[],base=id){pivot=base;stopEdit();more=others;lastKey=
 function go(i){
  if(mode==='preview'&&pages[i]?.some(b=>layout(b).overflow)){$('page').value=page+1;toast('请先返回编辑，检查本页排版或缺字');return}
  if(mode==='anchor'||i<0||i>=pages.length||!Number.isInteger(i)){$('page').value=page+1;return}
- if(i!==page){pivot=null;more=[];panX=panY=0;page=i;selected=null;tool='pick';lastKey='';priorSelection=null;view.scrollTop=view.scrollLeft=0}
+ if(i!==page){cardMode=false;discardPending();holdPaper();pivot=null;more=[];panX=panY=0;page=i;selected=null;tool='pick';lastKey='';priorSelection=null;view.scrollTop=view.scrollLeft=0}
  if(innerWidth<=940)railOpen=false;
  render()
 }
 function ready(){
+ if(pendingBox)select(null);
  if(pages[page].some(b=>b.text.trim()&&!currentInk(b))){toast('正在排版，请稍后再试');return false}
  let bad=pages[page].find(b=>layout(b).overflow);
- if(bad){more=[];mode='edit';pivot=selected=bad.id;sideOpen=true;render();toast(problemText(bad));return false}
+ if(bad){more=[];mode='edit';pivot=selected=bad.id;sideOpen=true;cardMode=false;render();warn(problemText(bad));return false}
  return true
 }
 function switchPreview(){
  if(mode==='anchor')return;
+ if(cardMode)select(null);
  if(mode==='preview'){mode='edit';selected=priorSelection;tool='pick'}
  else{if(!ready())return;priorSelection=selected;mode='preview';inkOnly=false}
  render()
@@ -515,8 +995,8 @@ $('preferences').append(ib('theme','moon','切换深浅主题',()=>{
 applyTheme(root.dataset.theme==='dark');
 $('leftTools').prepend(ib('toggleRail','rail','显示或隐藏页面',()=>{railOpen=!railOpen;$('rail').hidden=!railOpen;if(railOpen&&innerWidth<=740){sideOpen=false;$('inspect').hidden=true}fit()}),el('i','sep'));
 $('rightTools').append(el('i','sep'),ib('side','side','显示或隐藏属性',()=>{sideOpen=!sideOpen;$('inspect').hidden=!sideOpen;if(innerWidth<=740){railOpen=false;$('rail').hidden=true}fit()}));
-const z=btn('100%',()=>{zoom=1;panX=panY=0;fit()});z.id='zoom';z.classList.add('quiet');label(z,'实际大小 · 100%');
-$('scale').append(ib('minus','minus','缩小',()=>magnify(.85)),z,ib('plus','plus','放大',()=>magnify(1.18)),ib('fit','fit','适合窗口 · Ctrl 0',()=>{zoom=0;panX=panY=0;fit()}));
+const z=btn('100%',()=>smoothZoom());z.id='zoom';z.classList.add('quiet');label(z,'实际大小 · 100%');
+$('scale').append(ib('minus','minus','缩小',()=>smoothZoom(.85)),z,ib('plus','plus','放大',()=>smoothZoom(1.18)),ib('fit','fit','适合窗口 · Ctrl 0',()=>smoothZoom(0)));
 $('pager').prepend(ib('prev','left','上一页 · Page Up',()=>go(page-1)));$('pager').append(ib('next','right','下一页 · Page Down',()=>go(page+1)));
 $('page').onkeydown=e=>{if(e.key==='Enter')e.target.blur()};$('page').onblur=e=>{if(+e.target.value!==page+1)go(+e.target.value-1)};
 
@@ -543,7 +1023,11 @@ function contextAt(e,b){
   bt.prepend(icon(glyph));bt.append(el('small','',shortcut));menu.append(bt)
  }
  if(b){
-  option('编辑文字','edit','双击',()=>beginEdit(b,cursorAt(b,point(e))));
+  if(!more.length)option('编辑文字','edit','双击',()=>beginEdit(b,cursorAt(b,point(e))));
+  if(!pendingBox){
+   const locked=group().every(o=>o.locked);
+   option(locked?'解锁书写区':'锁定书写区',locked?'unlock':'lock','',toggleLock)
+  }
   option('复制书写区','copy','Ctrl C',()=>copyBlocks());
   option('创建副本','add','Ctrl D',()=>duplicate());
   menu.append(rule());option('删除书写区','trash','Delete',remove);
@@ -588,7 +1072,7 @@ view.addEventListener('pointerdown',e=>{
   let inside=sheet.contains(e.target);
   select(null);if(inside)capture('new');return
  }
- if(!chosen(b)||dir||editID||range)select(id);
+ if(cardMode||!chosen(b)||dir||editID||range)select(id);
  capture('move',{id,dir,box:{...b},before:snapshot(),original:structuredClone(group())})
 });
 view.onpointermove=e=>{
@@ -598,6 +1082,8 @@ view.onpointermove=e=>{
  if(d.kind==='pan'){view.classList.add('panning');panX=d.px+dx;panY=d.py+dy;place();return}
  if(d.kind==='text'){markRange(d.n,cursorAt(selectedItem(),point(e)));return}
  if(d.kind==='move'){
+   if(d.blocked)return;
+   if(blocked()){d.blocked=true;return}
    let q=point(e);
    if(d.dir)Object.assign(selectedItem(),movedBox(d,q));
    else shiftBlocks(group(),d.original,q.x-d.at.x,q.y-d.at.y);
@@ -616,6 +1102,7 @@ view.onpointerup=e=>{
   add(make('',b.x,b.y,b.w,b.h,Math.min(6.5,b.h-1)));return
  }
  if(d.kind==='move'){
+  if(d.blocked)return;
   if(d.moved){record('',d.before);inspect();sync()}
   else if(!d.dir){if(more.length)select(d.id);tap={id:d.id,time:performance.now(),x:e.clientX,y:e.clientY}}
  }
@@ -650,11 +1137,12 @@ document.addEventListener('keydown',e=>{
    return
  }
  if(k==='escape'){
+  if(pendingBox){select(null);view.focus({preventScroll:true});return}
   if(editID||scoped()){select(selected);view.focus({preventScroll:true});return}
   if(mode==='anchor')exitAnchor();else if(mode==='preview')switchPreview();else{document.activeElement?.blur();select(null);setTool('pick');if(innerWidth<=740){sideOpen=false;$('inspect').hidden=true}}return
  }
  if(e.target.matches('input,textarea,select,summary'))return;
- if(ctrl&&k==='0'){e.preventDefault();zoom=0;panX=panY=0;fit();return}
+ if(ctrl&&k==='0'){e.preventDefault();smoothZoom(0);return}
  if(k==='pageup'||k==='pagedown'){e.preventDefault();if(mode!=='anchor')go(page+(k==='pageup'?-1:1));return}
  if(mode!=='edit')return;
  let b=selectedItem();
@@ -667,9 +1155,12 @@ document.addEventListener('keydown',e=>{
  }
  if(k===' '&&!e.target.closest('button')){e.preventDefault();space=true;view.dataset.tool='hand'}
 
+ if(b?.locked&&!e.target.closest('button')&&(k==='enter'||k==='backspace'||k.length===1&&k!==' ')){
+  e.preventDefault();blocked();return
+ }
  if(k==='delete'&&b){e.preventDefault();remove()}
  if(k.startsWith('arrow')&&b){
-  e.preventDefault();let delta=e.shiftKey?5:.5;
+  e.preventDefault();if(blocked())return;let delta=e.shiftKey?5:.5;
   record(selected+':nudge');shiftBlocks(group(),group(),k==='arrowleft'?-delta:k==='arrowright'?delta:0,k==='arrowup'?-delta:k==='arrowdown'?delta:0);paint();sync()
  }
 });
@@ -686,7 +1177,8 @@ function help(){
 let viaExport=false,step=.1;
 function startAnchor(exporting=false){
  if(mode==='anchor')return;
- viaExport=exporting;returnMode=mode;mode='anchor';
+ if(cardMode)select(null);
+ discardPending();viaExport=exporting;returnMode=mode;mode='anchor';
  anchor=anchors[page]?{...anchors[page]}:null;
  render();view.focus({preventScroll:true})
 }
@@ -713,13 +1205,16 @@ function refreshOrigin(){updateOriginLabel();
  const a=anchor,lens=$('lens');
  $('originConfirm').disabled=!a;
  $('originNote').textContent=a?'点击放大图微调书写原点。下方坐标从纸张左上角量起，书写前请将笔尖对准纸上同一位置。':'在底稿上选择一个易辨认的位置作为书写原点，例如表格线的交点。系统以该点为 (0, 0)，计算每一笔的相对位置，让文字与纸上的填写区域对齐。';
- $('info').textContent=a?'X '+a.x.toFixed(2)+'   Y '+a.y.toFixed(2)+' mm':'等待选点';
+ $('info').textContent=a?'已选书写原点':'等待选点';
  for(const k of ['X','Y']){
   const c=$('origin'+k);c.disabled=!a;c.value=a?+a[k.toLowerCase()].toFixed(6):''
  }
  for(const b of $('nudge').children)b.disabled=!a;
  lens.classList.toggle('blank',!a);
  if(!a){lens.replaceChildren(icon('target'),el('span','','点击纸面选择书写原点'));return}
+ drawLens(a,lens)
+}
+function drawLens(a,lens){
  const area=[a.x-17.5,a.y-10,35,20].join(' ');
  lens.innerHTML=svg(page,false,mark(a),area,true);
  lens.append(el('span','lensScale','局部放大'))
@@ -759,19 +1254,142 @@ function anchorPane(){
  refreshOrigin()
 }
 
+const presets=[
+ ['A3',297,420],['A4',210,297],['A5',148,210],['A6',105,148],
+ ['B4',250,353],['B5',176,250],['B5 (JIS)',182,257],['B6',125,176],
+ ['Letter',215.9,279.4],['Legal',215.9,355.6]
+];
+function paperPreset(w,h){
+ return presets.find(([,x,y])=>x===round(Math.min(w,h))&&y===round(Math.max(w,h)))
+}
+function paperLabel(w,h){
+ const preset=paperPreset(w,h);
+ return (preset?preset[0]+' · ':'')+round(w)+' × '+round(h)+' mm'
+}
+function resetPageView(){
+ inkCache.clear();zoom=panX=panY=0;view.scrollLeft=view.scrollTop=0
+}
+function paperDialog(create=false){
+ if(drag||!create&&mode!=='edit')return;
+ if(pendingBox||cardMode)select(null);
+ const width=el('input','pv-input'),height=el('input','pv-input');
+ let message='',warnLater;
+ const note=el('span','pv-muted');
+ const ok=btn(create?'新建':'应用',apply,true);
+ ok.id='applyPaper';
+ function field(name,input,id){
+  input.id=id;input.type='number';input.min=6;input.max=2000;input.step='any';
+  input.oninput=()=>syncSize(true);
+  return el('label','stack',name,el('div','dim',input,el('span','','mm')))
+ }
+ const choices=[['自定义'],...presets];
+ const list=el('div','');list.id='paperOptions';list.popover='manual';list.tabIndex=-1;
+ list.setAttribute('role','listbox');list.setAttribute('aria-label','纸张预设');
+ const selectSize=btn('',toggleOptions);
+ selectSize.className='pv-select';selectSize.id='paperPreset';
+ selectSize.append(el('span','clip'),icon('down'));
+ selectSize.setAttribute('aria-haspopup','listbox');selectSize.setAttribute('aria-expanded','false');
+ selectSize.setAttribute('aria-controls',list.id);
+ let active=0;
+ function highlight(i){
+  active=clamp(i,0,list.children.length-1);
+  list.querySelector('.trial')?.classList.remove('trial');
+  const item=list.children[active];item.classList.add('trial');
+  list.setAttribute('aria-activedescendant',item.id)
+ }
+ function closeOptions(focus=false){
+  if(list.matches(':popover-open'))list.hidePopover();
+  selectSize.setAttribute('aria-expanded','false');
+  if(focus)selectSize.focus({preventScroll:true})
+ }
+ function toggleOptions(){
+  if(list.matches(':popover-open')){closeOptions();return}
+  const i=choices.findIndex(([name])=>name===selectSize.value);
+  active=i;list.querySelector('.trial')?.classList.remove('trial');
+  list.setAttribute('aria-activedescendant',list.children[i].id);
+  openOptions(selectSize,list,i)
+ }
+ function choose(i){
+  closeOptions(true);
+  if(!i){width.focus();width.select();return}
+  const [,w,h]=choices[i];
+  setSize(...(width.valueAsNumber>height.valueAsNumber?[h,w]:[w,h]))
+ }
+ choices.forEach(([name,w,h],i)=>{
+  const option=el('div','',i?name+' · '+w+' × '+h+' mm':name);
+  option.id='paperOption'+i;option.setAttribute('role','option');
+  option.onpointerenter=()=>highlight(i);
+  option.onpointerleave=()=>option.classList.remove('trial');
+  option.onclick=()=>choose(i);list.append(option)
+ });
+ list.onkeydown=e=>{
+  if(e.key==='Tab'){closeOptions(true);return}
+  e.preventDefault();e.stopPropagation();
+  if(e.key==='Escape'){closeOptions(true);return}
+  if(e.key==='Enter'||e.key===' '){choose(active);return}
+  if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
+  highlight(e.key==='Home'?0:e.key==='End'?choices.length-1:active+(e.key==='ArrowUp'?-1:1));
+  list.children[active].scrollIntoView({block:'nearest'})
+ };
+ const flip=ib('swapPaper','roll','交换宽高',()=>setSize(height.value,width.value));
+ const fields=el('div','fields paperFields',field('宽度',width,'paperWidth'),flip,field('高度',height,'paperHeight'));
+ selectSize.autofocus=true;
+ const d=dialog(create?'新建空白底稿':'更改纸张大小',col(el('label','stack','纸张预设',selectSize),
+  fields,note,row(btn('取消',()=>d.close()),ok)));
+ d.append(list);
+ d.addEventListener('pointerdown',e=>{
+  if(!list.contains(e.target)&&!selectSize.contains(e.target))closeOptions()
+ },true);
+ const dismiss=()=>closeOptions();
+ window.addEventListener('resize',dismiss);
+ d.querySelector('.pv-body').addEventListener('scroll',dismiss);
+ d.addEventListener('close',()=>{clearTimeout(warnLater);window.removeEventListener('resize',dismiss)});
+ function setSize(w,h){width.value=w;height.value=h;syncSize()}
+ function syncSize(typing=false){
+  const w=width.valueAsNumber,h=height.valueAsNumber;
+  const preset=paperPreset(w,h)||choices[0];
+  selectSize.value=preset[0];
+  selectSize.firstElementChild.textContent=list.children[choices.indexOf(preset)].textContent;
+  choices.forEach((entry,i)=>list.children[i].setAttribute('aria-selected',String(entry===preset)));
+  message='';
+  if(![w,h].every(n=>n>=6&&n<=2000))message='宽度和高度须在 6–2000 mm 之间。';
+  else if(!create&&pages[page].some(b=>b.x+b.w>round(w)+.001||b.y+b.h>round(h)+.001))
+   message='新纸张放不下本页的书写区，请先调整书写区或增大纸张。';
+  clearTimeout(warnLater);
+  if(message){
+   if(typing)warnLater=setTimeout(()=>{if(d.open)warn(message,d)},480);
+   else warn(message,d)
+  }else d.querySelector('.dialogWarning')?.classList.remove('visible');
+  ok.disabled=!create&&round(w)===round(pw())&&round(h)===round(ph());
+  note.hidden=create;
+  if(!create)note.textContent='仅更改第 '+(page+1)+' 页。'+(source.blank?'':'底稿会按新宽高铺满纸张，请核对实物比例。')+
+   '书写区位置和字号保持不变。'+(anchors[page]?'更改后需重新标定原点。':'')
+ }
+ function apply(){
+  syncSize();if(message||ok.disabled)return;
+  const size=[round(width.valueAsNumber),round(height.valueAsNumber)];
+  d.close();
+  if(create){loadDocument('blank',{size});return}
+  record();sizes[page]=size;anchors[page]=null;resetPageView();render()
+ }
+ d.onkeydown=e=>{
+  if(e.key==='Enter'&&e.target.matches('input')){e.preventDefault();apply()}
+ };
+ if(create)setSize(210,297);else setSize(round(pw()),round(ph()))
+}
 function originTools(m,align){
- m.replaceChildren();
- const a=align?anchor:anchors[page];
- const b=btn('原点标定',()=>mode==='anchor'?exitAnchor():startAnchor(false));
- b.id='originBtn';b.dataset.set=String(!!a);b.setAttribute('aria-pressed',String(align));b.prepend(icon('target'));
- const pos=el('span','originPos');pos.id='originPos';m.append(b,pos);updateOriginLabel()
+ const b=ib('originBtn','target','原点标定',()=>mode==='anchor'?exitAnchor():startAnchor(false));
+ b.setAttribute('aria-pressed',String(align));
+ const paper=ib('paperBtn','paper','更改纸张大小',()=>paperDialog());
+ paper.disabled=mode!=='edit';
+ m.replaceChildren(b,paper);updateOriginLabel()
 }
 function updateOriginLabel(){
  const a=mode==='anchor'?anchor:anchors[page],b=$('originBtn');
  if(!b)return;
  b.dataset.set=String(!!a);
  const desc=a?(a.suggested?'待确认 · ':'')+'X '+a.x.toFixed(2)+' · Y '+a.y.toFixed(2)+' mm':'未标定';
- $('originPos').textContent=desc;
+ $('originPos').textContent='原点 '+desc;
  b.dataset.pvTip=mode==='anchor'?'退出标定 · Esc':desc+' · Ctrl K';
  b.setAttribute('aria-label','原点标定，'+desc);
  originCue()
@@ -807,8 +1425,8 @@ function ensurePaper(){
  if(!need||ctx.rendering===i)return;
  ctx.rendering=i;
  raster(ctx,i,false).then(()=>{
-  if(ctx===source&&i===page){mini(i);paint();if(mode==='anchor')refreshOrigin()}
+  if(ctx===source&&i===page){mini(i);paint();if(mode==='anchor'&&anchor)drawLens(anchor,$('lens'))}
  }).catch(()=>{
-  if(ctx===source&&page===i){view.dataset.wait='error';toast('当前页无法渲染，请更换底稿')}
+  if(ctx===source&&page===i){view.dataset.wait='error';releasePaper();toast('当前页无法渲染，请更换底稿')}
  }).finally(()=>{if(ctx.rendering===i)ctx.rendering=null})
 }

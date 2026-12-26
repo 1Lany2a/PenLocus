@@ -3,8 +3,8 @@
 // Native dialogs own all paths. The bridge exchanges only data and document revisions.
 let options={}, busy=false, changed=false;
 const inkCache=new Map();
-const serialize=()=>JSON.stringify({pages,anchors,options});
-const payload=()=>({version:source.version,page:page+1,pages,anchors,options});
+const serialize=()=>JSON.stringify({pages:committedPages(),anchors,sizes,options});
+const payload=()=>({version:source.version,page:page+1,pages:committedPages(),anchors,sizes,options});
 
 async function requestNative(op,state){
  const answer=await window.pywebview.api.request(op,state);
@@ -74,18 +74,20 @@ async function perform(action){
  catch(error){report(error)}
  finally{root.inert=false;busy=false}
 }
-function loadDocument(op){
+function loadDocument(op,args={}){
  if(source&&serialize()!==saved){
-  const d=dialog('替换当前文档？',col('未保存的更改会丢失。',row(btn('取消',()=>d.close()),btn('替换',()=>{d.close();openDocument(op)},true))));
+  const d=dialog('替换当前文档？',col('未保存的更改会丢失。',row(btn('取消',()=>d.close()),btn('替换',()=>{d.close();openDocument(op,args)},true))));
   return
  }
- openDocument(op)
+ openDocument(op,args)
 }
-function openDocument(op){
+function openDocument(op,args={}){
  return perform(async()=>{
-  const data=await requestNative(op,{});
+  const data=await requestNative(op,args);
   if(!data)return;
-  source={version:data.version,images:new Map(),blank:data.blank};
+  cardMode=false;lastProblem="";$('canvasWarning').classList.remove('visible');
+  pendingBox=null;previousPaper?.remove();previousPaper=null;
+  source={version:data.version,images:new Map(),blank:data.blank,fontErrors:data.fontErrors};
   sizes=data.sizes;pages=data.pages;anchors=data.anchors;page=data.first;
   options=data.options;fonts=data.fonts;seq=data.nextId-1;
   selected=pivot=copy=anchor=priorSelection=null;
@@ -96,6 +98,7 @@ function openDocument(op){
  })
 }
 function save(){
+ if(pendingBox)select(null);
  if(!source||mode==='anchor')return;
  perform(async()=>{
   const snapshot=serialize(),name=await requestNative('save',payload());
@@ -131,9 +134,12 @@ function watchPages(col){
 // Keep geometry outside undo history and discard late results after every edit.
 const waiting=new Set();
 let layoutTimer,computing=false;
+function inkKey({locked,...geometry}){
+ return JSON.stringify(geometry)
+}
 function currentInk(b){
  const item=inkCache.get(b.id);
- return item?.key===JSON.stringify(b)?item:null
+ return item?.key===inkKey(b)?item:null
 }
 function scheduleLayout(i=page){
  if(!source||!pages[i]?.some(b=>b.text&&!currentInk(b)))return;
@@ -145,33 +151,36 @@ async function typeset(){
  if(computing||!waiting.size)return;
  const i=waiting.has(page)?page:waiting.values().next().value;
  waiting.delete(i);
- const ctx=source;
+ const ctx=source,size=sizes[i];
  const blocks=structuredClone((pages[i]||[]).filter(b=>b.text&&!currentInk(b)));
  computing=true;
  try{
   if(!blocks.length)return;
-  const results=await requestNative('layout',{page:i+1,version:ctx.version,blocks});
-  if(ctx!==source)return;
+  const results=await requestNative('layout',{page:i+1,version:ctx.version,size,blocks});
+  if(ctx!==source||size!==sizes[i])return;
   blocks.forEach((b,n)=>{
-   const key=JSON.stringify(b);
-   if(key!==JSON.stringify(pages[i].find(x=>x.id===b.id)))return;
+   const key=inkKey(b),live=pages[i].find(x=>x.id===b.id);
+   if(!live||key!==inkKey(live))return;
    inkCache.set(b.id,{...results[n],key,x:b.x,y:b.y})
   });
   if(i===page){
    if(mode==='preview'&&pages[i].some(b=>layout(b).overflow)){mode='edit';ready();return}
-   if(!drag){paint();sync();if(mode==='edit'&&!selected)inspect()}
+   if(!drag){
+    paint();sync();
+    if(mode==='edit'&&(!selected||cardMode))inspect();
+    if(mode==='anchor'&&anchor)drawLens(anchor,$('lens'))
+   }
   }else mini(i)
  }catch(error){
-  if(ctx!==source)return;
-  for(const b of blocks)inkCache.set(b.id,{key:JSON.stringify(b),error:error.message,overflow:true});
-  if(i===page){paint();sync();toast(error.message)}
+  if(ctx!==source||size!==sizes[i])return;
+  for(const b of blocks)inkCache.set(b.id,{key:inkKey(b),error:error.message,overflow:true});
+  if(i===page){paint();sync();warn(error.message)}
  }finally{
   computing=false;
   if(waiting.size&&!layoutTimer)layoutTimer=setTimeout(typeset,25)
  }
 }
-function layout(b){
- const current=currentInk(b);
+function layout(b,current=currentInk(b)){
  if(current?.lines)return {lines:current.lines,overflow:current.overflow||!!current.missing.length};
  const h=b.size;
  return {lines:[{a:0,z:b.text.length,chars:[],w:0,h,top:0,x:b.x+.5,y:b.y+h+.5}],overflow:!!current?.error}
@@ -182,8 +191,7 @@ function problemText(b){
  if(data?.missing.length)return '字体缺字 · '+data.missing.slice(0,15).join(' ');
  return '文字超出区域，请扩大选框或减小字体'
 }
-function drawInk(b){
- const ink=currentInk(b)||(mode==='edit'&&b.text?inkCache.get(b.id):null);
+function drawInk(b,ink=currentInk(b)||(mode==='edit'&&b.text?inkCache.get(b.id):null)){
  if(!ink?.path&&!ink?.dots?.length)return '';
  const dots=ink.dots.map(([x,y])=>'<circle cx="'+x+'" cy="'+y+'" r=".135" stroke="none"/>').join('');
  return '<g transform="translate('+(b.x-ink.x)+' '+(b.y-ink.y)+')"><path d="'+ink.path+'" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width=".43"/>'+dots+'</g>'
@@ -192,12 +200,128 @@ function drawInk(b){
 $('importBtn').onclick=()=>loadDocument('import');
 $('projectBtn').onclick=()=>loadDocument('open');
 $('save').onclick=save;
+
+function sampleDrawing(data){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
+ svg.setAttribute('viewBox','-.4 -.7 '+(data.width+.8)+' 8.6');
+ svg.setAttribute('preserveAspectRatio','xMinYMid meet');
+ svg.setAttribute('aria-hidden','true');
+ const path=document.createElementNS(ns,'path');
+ path.setAttribute('d',data.path);
+ path.setAttribute('stroke-width',data.outline?'.16':'.34');
+ svg.append(path);
+ for(const [x,y] of data.dots){
+  const dot=document.createElementNS(ns,'circle');
+  dot.setAttribute('cx',x);dot.setAttribute('cy',y);dot.setAttribute('r','.17');svg.append(dot)
+ }
+ return svg
+}
+
+$('libraryBtn').onclick=()=>{
+ if(!source||busy)return;
+ closeFontList();
+ const edit=mode==='edit'&&!!selectedItem(),locked=group().some(b=>b.locked);
+ const current=edit?common('font'):null;
+ let index=current,revision=0,delay;
+ const trial=el('input','pv-input'),list=el('div','fontGrid'),count=el('small','pv-muted');
+ trial.id='sampleText';trial.autofocus=true;trial.type='search';trial.placeholder='输入文字，对比各款字体';trial.maxLength=16;
+ trial.setAttribute('aria-label','预览文字');
+ const add=btn('导入字体',importFace);add.prepend(icon('plus'));add.id='importFont';
+ const apply=btn(scoped()?'应用到选中文字':'应用到书写区',()=>{
+  if(index===null||!edit||locked)return;
+  // Closing restores focus to the editor and can collapse its text selection.
+  format({font:index});d.close()
+ },true);
+ apply.id='useFont';apply.hidden=!edit;
+ const close=btn(edit?'取消':'完成',()=>d.close(),!edit);
+ const info=el('span','pv-muted clip');info.setAttribute('role','status');
+ const d=dialog('字体库',el('div','libraryBody',
+  row(trial,add),list,row(info,el('div','line',close,apply))
+ ));
+ d.classList.add('fontLibrary');
+ d.querySelector('h2').append(count);
+ const note='TTF、OTF 沿轮廓书写，可能出现空心字。单线书写请选笔画字体。';
+ function selectFace(i){
+  index=i;
+  [...list.children].forEach((card,j)=>card.setAttribute('aria-pressed',String(i===j)));
+  apply.disabled=i===null||locked||!!list.children[i]?.disabled||i===current;
+  info.textContent=locked&&edit?'选区已锁定，解锁后可应用字体。':note
+ }
+ function card(name,i){
+  const title=el('strong','clip',name),meta=el('small','pv-muted');
+  const area=el('div','fontExample pv-muted','正在加载…');
+  const item=btn('',()=>selectFace(i));
+  item.className='pv-card fontCard';
+  item.setAttribute('aria-label',name);
+  item.append(row(title,meta),area);
+  return item
+ }
+ async function refresh(token){
+  const text=trial.value,order=Array.from(list.children,(_,i)=>i);
+  // Update visible cards first when comparing samples far down the list.
+  const top=list.getBoundingClientRect().top;
+  const distances=order.map(i=>Math.abs(list.children[i].getBoundingClientRect().top-top));
+  if(index!==null)distances[index]=-1;
+  order.sort((a,b)=>distances[a]-distances[b]);
+  for(const i of order){
+   if(!d.open||token!==revision)return;
+   const item=list.children[i],area=item.lastElementChild,meta=item.querySelector('small');
+   try{
+    const data=await requestNative('fontSample',{version:source.version,page:page+1,font:i,text});
+    if(!d.open||token!==revision)return;
+    const any=data.path||data.dots.length;
+    area.replaceChildren(any?sampleDrawing(data):'没有匹配的字形');
+    area.removeAttribute('aria-busy');
+    meta.textContent=data.missing?'缺字 · '+data.missing:data.count.toLocaleString()+' 字';
+    meta.classList.toggle('missing',!!data.missing);
+    if(!reducedMotion.matches)area.animate([{opacity:.2},{opacity:1}],{duration:180})
+   }catch(error){
+    if(!d.open||token!==revision)return;
+    area.removeAttribute('aria-busy');
+    area.textContent='无法预览，请检查字体文件';item.disabled=true;
+    if(index===i)apply.disabled=true
+   }
+  }
+ }
+ function show(i){
+  clearTimeout(delay);
+  count.textContent=fonts.length+' 款';
+  list.replaceChildren(...fonts.map(card));selectFace(i);
+  if(i!==null)list.children[i].scrollIntoView({block:'nearest'});
+  refresh(++revision)
+ }
+ async function importFace(){
+  add.disabled=true;
+  try{
+   const result=await requestNative('importFont',{version:source.version,page:page+1});
+   if(!result)return;
+   fonts=result;
+   if(!d.open)return;
+   show(fonts.length-1);
+   info.textContent='已导入 '+fonts.at(-1)
+  }catch(error){if(d.open)warn(error.message,d)}
+  finally{add.disabled=false}
+ }
+ trial.oninput=e=>{
+  clearTimeout(delay);
+  const token=++revision;
+  if(!e.isComposing)delay=setTimeout(()=>{
+   for(const area of list.querySelectorAll('.fontExample'))area.setAttribute('aria-busy','true');
+   refresh(token)
+  },250)
+ };
+ d.onclose=()=>{clearTimeout(delay);revision++};
+ show(index);
+ if(source.fontErrors)warn(source.fontErrors+' 个本地字体文件无法读取，已跳过',d)
+};
 $('files').onclick=()=>{
  const d=dialog('文件',col(
   choice('folder','打开工程','读取 .plx 和配套底稿',()=>{d.close();loadDocument('open')}),
-  choice('doc','空白 A4','创建新的空白底稿',()=>{d.close();loadDocument('blank')}),
+  choice('doc','空白底稿','选择纸张大小并新建一页',()=>{d.close();paperDialog(true)}),
   choice('roll','新建填写层','保留底稿，清空书写区和原点',()=>{
    d.close();
+   if(blocked(pages.flat()))return;
+   if(pendingBox||cardMode)select(null);
    const confirm=dialog('清空填写层？',col('将清除全部页面的书写区和原点。',row(btn('取消',()=>confirm.close()),btn('清除',()=>{
     confirm.close();record();pages=pages.map(()=>[]);anchors=pages.map(()=>null);
     mode='edit';more=[];pivot=selected=copy=null;render()
@@ -217,8 +341,9 @@ $('export').onclick=()=>{
  ))
 };
 function review(){
- const back=el('input',''),dot=el('input','');
- back.type=dot.type='checkbox';
+ const back=el('input',''),dot=el('input',''),snake=el('input','');
+ back.type=dot.type=snake.type='checkbox';
+ snake.id='serpentine';snake.checked=!!options.serpentine;
  back.checked=options.return_to_start;dot.checked=options.dot_dwell_ms!==null;
  const z=dimension('落笔 Z',options.pen_down_mm,.01,12,()=>{},'mm','penDown');
  const duration=dimension('停留时间',options.dot_dwell_ms??50,10,5000,()=>{},'ms','dwell');
@@ -228,10 +353,12 @@ function review(){
  const d=dialog('G-code 校对',col(
   row('第 '+(page+1)+' 页',ui.status('仅生成文件')),
   ui.well(row('书写原点',el('strong','',a.x+' , '+a.y+' mm'))),
-  z,el('label','check',back,'完成后抬笔回到起点'),check,duration,
+  z,el('label','check',snake,'弓形书写（逐行交替方向）'),
+  el('label','check',back,'完成后抬笔回到起点'),check,duration,
   el('span','pv-muted','抬笔 Z0，向右为 X 正向、向下为 Y 正向。请核实机器行程和笔轴设置。'),
   row(btn('重新标定',()=>{d.close();startAnchor(true)}),btn('生成并校对',()=>{
    options={pen_down_mm:$('penDown').valueAsNumber,return_to_start:back.checked,dot_dwell_ms:dot.checked?$('dwell').valueAsNumber:null};
+   if(snake.checked)options.serpentine=true;
    d.close();sync();perform(async()=>{
     const result=await requestNative('review',payload());
     showReview(result)
@@ -242,7 +369,7 @@ function review(){
 function showReview(result){
  const d=dialog('虚拟回放通过',col(
   ui.well(row('第 '+(page+1)+' 页',result.strokes+' 笔 · '+result.points+' 点'),
-   row('进给速度',result.feed+' mm/min'),row('落笔 Z',options.pen_down_mm+' mm'),
+   row('书写顺序',options.serpentine?'弓形书写':'常规书写'),row('进给速度',result.feed+' mm/min'),row('落笔 Z',options.pen_down_mm+' mm'),
    row('单点笔画',result.dots+' 笔'),row('终点 XY',result.end.join(' , ')+' mm')),
   el('span','pv-muted','已逐笔核对指令。未连接设备，未测量实际行程或笔压。'),
   row(btn('返回设置',()=>{d.close();review()}),btn('保存 G-code',()=>{
