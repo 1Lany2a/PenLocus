@@ -262,6 +262,106 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(error["error"]["code"], -32603)
         self.assertEqual(ping, dict(jsonrpc="2.0", id=3, result={}))
 
+    def test_polyline_eraser_and_search(self):
+        self.assertEqual(self.call("list_fonts", query="__no_such_font__")["fonts"], [])
+        ids = self.call("add_drawing", project="b.plx", page=2, output="poly.plx",
+                        kind="polyline", points_mm=[[10,20],[60,20],[60,40]])["drawing_ids"]
+        result = self.call("erase_drawings", project="poly.plx", page=2, output="cut.plx",
+                           points_mm=[[30,5],[30,40]], radius_mm=2)
+        self.assertEqual(result["changed_ids"], ids)
+        item = self.ws.load({"project":"cut.plx"})[0].drawings[2][0]
+        self.assertEqual(item["paths"], [[[0,0],[18,0]],[[22,0],[50,0],[50,20]]])
+        self.call("set_drawings_locked", project="cut.plx", page=2, output="frozen.plx",
+                  drawing_ids=ids, locked=True)
+        result = self.call("erase_drawings", project="frozen.plx", page=2, output="safe.plx",
+                           points_mm=[[10,20]], radius_mm=5)
+        self.assertEqual(result["changed_ids"], [])
+
+    def test_drawing_operations_and_text_order(self):
+        first = self.call("add_drawing", project="b.plx", page=2, output="rect.plx", kind="rect",
+                          points_mm=[[30, 60], [60, 80]])["drawing_ids"]
+        second = self.call("add_drawing", project="rect.plx", page=2, output="pair.plx", kind="pen",
+                           points_mm=[[70, 60], [79, 63], [90, 80]])["drawing_ids"]
+        ids = first + second
+        self.assertEqual(ids, [2, 3])
+        def pair(name, project, output, **opts):
+            return self.call(name, project=project, page=2, output=output, drawing_ids=ids, **opts)
+        pair("move_drawings", "pair.plx", "move.plx", dx_mm=-2, dy_mm=5)
+        original = self.ws.load({"project": "move.plx"})[0].drawings[2]
+        self.assertEqual([(b["x"], b["y"]) for b in original], [(28, 65), (68, 65)])
+        source = "move.plx"
+        for i, effect in enumerate(("dash", "right", "flip_x", "flip_x", "left", "solid")):
+            out = f"step{i}.plx"
+            pair("transform_drawings", source, out, effect=effect)
+            source = out
+            if i == 1:
+                result = self.call("list_drawings", project=source, page=2)["drawings"]
+                self.assertTrue(all(b["dashed"] and b["path_count"] > 1 for b in result))
+                self.assertEqual([(b["x_mm"], b["y_mm"]) for b in result], [(48, 45), (48, 85)])
+        doc, _ = self.ws.load({"project": source})
+        self.assertEqual(doc.drawings[2], original)
+        self.assertEqual([p["fill_id"] for p in doc.preview_paths(2)], ["fill-001"]*8+["drawing-2", "drawing-3"])
+        pair("set_drawings_locked", source, "locked.plx", locked=True)
+        for name, opts in (("move_drawings", dict(dx_mm=0, dy_mm=1)),
+                           ("transform_drawings", dict(effect="flip_y")), ("delete_drawings", {})):
+            with self.assertRaisesRegex(core.PaperInkError, "锁定"):
+                pair(name, "locked.plx", "blocked.plx", **opts)
+        self.assertFalse((self.folder / "blocked.plx").exists())
+        copied = pair("copy_drawings", "locked.plx", "copy.plx", dx_mm=10, dy_mm=25)
+        self.assertEqual(copied["drawing_ids"], [4, 5])
+        pair("set_drawings_locked", "copy.plx", "free.plx", locked=False)
+        pair("delete_drawings", "free.plx", "remaining.plx")
+        data = self.call("open_project", project="remaining.plx")
+        self.assertEqual([d["id"] for d in data["drawings"]], [4, 5])
+        self.assertEqual(len(data["blocks"]), 1)
+
+    def test_drawing_import_and_limits(self):
+        (self.folder/"lines.nc").write_text("G21\nG90\nG0 X-10 Y5\nG1 X20 Y10\nG0 X25\nG1 Y20\n", "ascii")
+        result = self.call("import_gcode", project="a.plx", gcode_file="lines.nc", origin_x_mm=20,
+                           origin_y_mm=30, output="import.plx")
+        self.assertEqual(result["drawing_ids"], [1, 2])
+        self.assertTrue(result["valid"])
+        self.assertEqual(self.call("list_drawings", project="import.plx")["drawings"][0]["x_mm"], 10)
+        self.call("export_ink_pdf", project="import.plx", output="import-ink.pdf")
+        with pymupdf.open(self.folder/"import-ink.pdf") as pdf:
+            self.assertEqual(len(pdf[0].get_drawings()), 2)
+        for name, args in (
+                ("add_drawing", dict(points_mm=[[True, 0]], kind="pen")),
+                ("add_drawing", dict(points_mm=[[float("nan"), 0]], kind="pen")),
+                ("add_drawing", dict(points_mm=[[0, 0], [220, 50]], kind="rect")),
+                ("delete_drawings", dict(drawing_ids=[1, 1])),
+                ("delete_drawings", dict(drawing_ids=[1, 2], page=2)),
+                ("copy_drawings", dict(drawing_ids=[2], dx_mm=-90)),
+                ("import_gcode", dict(gcode_file="../lines.nc")),
+                ("set_paper_size", dict(width_mm=20, height_mm=30))):
+            with self.assertRaises(core.PaperInkError):
+                self.call(name, project="import.plx", output="invalid.plx", **args)
+        self.assertFalse((self.folder/"invalid.plx").exists())
+
+    def test_cli_to_mcp_drawings(self):
+        def cli(*args):
+            cmd = [sys.executable, "-B", "-m", "paperink.cli", "--workspace", str(self.folder), *args]
+            result = subprocess.run(cmd, check=True, capture_output=True, timeout=30)
+            return json.loads(result.stdout)["result"]
+        cli("create-blank", "--output", "start.plx")
+        ids = cli("add-drawing", "start.plx", "--kind", "arrow", "--points-mm",
+                  "[[20,30],[60,50]]", "--dashed", "--output", "arrow.plx")["drawing_ids"]
+        cli("move-drawings", "arrow.plx", "--drawing-ids", str(ids[0]), "--dx-mm", "3",
+            "--dy-mm", "4", "--output", "moved.plx")
+        requests = [dict(id=1, method="initialize")]
+        for i, (name, args) in enumerate([
+                ("transform_drawings", dict(project="moved.plx", drawing_ids=ids, effect="solid", output="solid.plx")),
+                ("list_drawings", dict(project="solid.plx")),
+                ("delete_drawings", dict(project="solid.plx", drawing_ids=[True], output="bad.plx")),
+                ("render_preview", dict(project="solid.plx"))], 2):
+            requests.append(dict(id=i, method="tools/call", params=dict(name=name, arguments=args)))
+        _, change, listing, failure, preview = self.run_stdio([json.dumps(dict(jsonrpc="2.0", **msg)) for msg in requests])
+        self.assertNotIn("isError", change["result"])
+        item, = json.loads(listing["result"]["content"][0]["text"])["drawings"]
+        self.assertEqual((item["x_mm"], item["y_mm"], item["path_count"], item["dashed"]), (23, 34, 2, False))
+        self.assertTrue(failure["result"]["isError"])
+        self.assertEqual(preview["result"]["content"][1]["type"], "image")
+
     def test_stdio_discovery(self):
         messages = [
             dict(id=1, method="initialize", params={"protocolVersion": "2025-06-18"}),

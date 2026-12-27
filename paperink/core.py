@@ -33,7 +33,8 @@ SCHEMA = "paperink.project/4"
 STYLED_SCHEMA = "paperink.project/5"
 PAPER_SCHEMA = "paperink.project/6"
 SIMULATION_SCHEMA = "paperink.project/7"
-SUPPORTED_SCHEMAS = {SIMULATION_SCHEMA, PAPER_SCHEMA, "paperink.project/1", "paperink.project/2", "paperink.project/3", SCHEMA, STYLED_SCHEMA}
+DRAWING_SCHEMA = "paperink.project/8"
+SUPPORTED_SCHEMAS = {DRAWING_SCHEMA, SIMULATION_SCHEMA, PAPER_SCHEMA, "paperink.project/1", "paperink.project/2", "paperink.project/3", SCHEMA, STYLED_SCHEMA}
 CALIBRATION_SCHEMA = "paperink.page-origin/1"
 TRANSFORM_IDENTITY = "page_offset_from_aligned_origin"
 VARIATION_FIELDS = ("variation_enabled", "variation_seed", "variation_height", "variation_width",
@@ -626,6 +627,7 @@ class Document:
         self.page_count = 0
         self.page_sizes_mm = []
         self._read_pdf(readonly=True)
+        self.drawings: dict[int, list[dict]] = {}
         self._fills: dict[int, list[FillItem]] = {}
         self.calibrations: dict[int, Calibration] = {}
         self.suggested_origins = {}
@@ -1103,6 +1105,13 @@ class Document:
                 paths.append({"fill_id": fill_id, "page_number": page_number,
                               "glyph_id": glyph["glyph_id"], "char": glyph["char"],
                               "pen_down": True, "points_mm": stroke})
+        # Drawings retain creation order, independently of text line ordering.
+        for item in self.drawings.get(page_number, []):
+            key = "drawing-%d" % item["id"]
+            for line in item["paths"]:
+                paths.append({"fill_id": key, "page_number": page_number,
+                              "glyph_id": key, "char": "", "pen_down": True,
+                              "points_mm": [[round(item["x"]+x, 3), round(item["y"]+y, 3)] for x, y in line]})
         return paths
 
     def export_paths(self, page_number: int, review_only: bool = False) -> dict:
@@ -1135,7 +1144,7 @@ class Document:
                 reasons.append("%s：%s" % (item.id, {"overflow": "正文超出可写区", "missing": "字体缺字", "unplanned": "尚未排版"}.get(item.layout_state, item.layout_state)))
             if item.write_state in ("partial", "unknown", "written_atomic"):
                 reasons.append("%s：%s" % (item.id, item.write_state))
-        if not [i for i in self.fills(page_number) if i.text.strip() and i.layout_state == "valid"]:
+        if not self.drawings.get(page_number) and not any(i.text.strip() and i.layout_state == "valid" for i in self.fills(page_number)):
             reasons.append("此页没有可输出的新填写内容")
         if page_number in self.suggested_origins or not self.calibration(page_number).is_valid:
             reasons.append("此页尚未确认纸张原点（请把笔尖对到所选参照点并确认）")
@@ -1259,9 +1268,13 @@ class Document:
             schema = PAPER_SCHEMA
         if export_options.get("serpentine") or any(i.simulation for items in self._fills.values() for i in items):
             schema = SIMULATION_SCHEMA
+        drawings = {str(p): copy.deepcopy(items) for p, items in self.drawings.items() if items}
+        if drawings:
+            schema = DRAWING_SCHEMA
         return {
+            **({"drawings_by_page": drawings} if drawings else {}),
             "schema": schema,
-            **({"pdf_page_sizes_mm": copy.deepcopy(self.pdf_page_sizes_mm)} if schema in (PAPER_SCHEMA, SIMULATION_SCHEMA) else {}),
+            **({"pdf_page_sizes_mm": copy.deepcopy(self.pdf_page_sizes_mm)} if schema in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA) else {}),
             "pdf_sha256": self.pdf_sha256, "page_count": self.page_count,
             "page_sizes_mm": copy.deepcopy(self.page_sizes_mm), "current_page": current_page,
             **({"suggested_origins": dict(self.suggested_origins)} if self.suggested_origins else {}),
@@ -1342,7 +1355,7 @@ class Document:
         if recorded_catalog != catalog.source_sha256 and recorded_catalog not in catalog.compatible_project_sha256s:
             raise PaperInkError("字体资产版本与工程保存时不同，禁止静默替换字形")
         # Keep the PDF fingerprint and native dimensions independent of the physical sheet.
-        if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA):
+        if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA):
             if project.get("pdf_page_sizes_mm") != doc.pdf_page_sizes_mm:
                 raise PaperInkError("原始 PDF 页面尺寸与工程记录不一致")
             doc.page_sizes_mm = doc.checked_sizes(project.get("page_sizes_mm"))
@@ -1364,7 +1377,7 @@ class Document:
                     raise PaperInkError("工程填写块的页号或标识无效")
                 if item.align not in ("left", "center", "right") or item.layout_state not in ("unplanned", "valid", "overflow", "missing") or item.write_state not in ("unplanned", "need_review", "written_atomic", "partial", "unknown"):
                     raise PaperInkError("工程填写块状态无效")
-                if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA):
+                if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA):
                     w, h = doc.page_sizes_mm[page - 1]
                     if (min(item.x_mm, item.y_mm) < 0 or item.x_mm + item.width_mm > w + .001
                             or item.y_mm + item.height_mm > h + .001):
@@ -1376,6 +1389,17 @@ class Document:
             if not isinstance(point, list) or len(point) != 2:
                 raise PaperInkError("建议原点坐标格式错误")
             doc.suggest_origin(int(key), *point)
+        if project["schema"] == DRAWING_SCHEMA:
+            from .drawing import checked_drawings
+            drawings = project.get("drawings_by_page")
+            if not isinstance(drawings, dict) or not drawings:
+                raise PaperInkError("工程缺少绘制笔迹")
+            for key, records in drawings.items():
+                if not key.isdecimal() or len(key) > 9 or str(int(key)) != key:
+                    raise PaperInkError("笔迹页号无效")
+                page = int(key)
+                doc._check_page(page)
+                doc.drawings[page] = checked_drawings(records, doc.page_sizes_mm[page-1], seen)
         for key, data in project.get("calibrations", {}).items():
             page = int(key)
             doc._check_page(page)

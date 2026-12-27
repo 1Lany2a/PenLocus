@@ -14,6 +14,8 @@ from pathlib import Path
 
 from .core import (Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    FONTS_DEFAULT, _finite, digest_bytes, digest_obj, preferred_font_asset)
+from .drawing import checked_drawings, read_strokes, transform_drawings
+from .core import _atomic_write
 from .font_library import EXTENSIONS, FontLibrary, sample
 from .machine import build_grbl_job, write_grbl_job
 from .preview import export_ink_pdf
@@ -38,6 +40,31 @@ def save_theme(theme):
     path.write_text(theme, encoding="ascii")
 
 
+def preferences_file(name):
+    return theme_path().with_name(name + ".json")
+
+
+def read_preferences(name):
+    try:
+        path = preferences_file(name)
+        if path.stat().st_size <= 8192:
+            data = json.loads(path.read_text("utf-8"))
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, KeyError):
+        pass
+    return {}
+
+
+def write_preferences(name, data):
+    if not isinstance(data, dict):
+        raise PaperInkError("设置格式无效")
+    raw = json.dumps(data, allow_nan=False).encode("utf-8")
+    if len(raw) > 8192:
+        raise PaperInkError("设置内容过长")
+    _atomic_write(preferences_file(name), raw)
+
+
 def page_html():
     html = (UI / "index.html").read_text("utf-8")
     try:
@@ -46,7 +73,7 @@ def page_html():
     except (KeyError, OSError):
         pass
     scripts = []
-    for name in ("components.css", "editor.css", "components.js", "editor.js", "desktop.js", "tips.js"):
+    for name in ("components.css", "editor.css", "components.js", "editor.js", "drawing.js", "workspace.js", "desktop.js", "tips.js"):
         data = (UI / name).read_text("utf-8")
         if name.endswith(".js"):
             digest = hashlib.sha256(data.encode("utf-8")).digest()
@@ -150,6 +177,7 @@ class Session:
             if min(dims) < 6:
                 raise PaperInkError("底稿页面宽高不能小于 6 mm")
             pages.append([self.block(i, keys) for i in doc.fills(p)])
+            pages[-1].extend(copy.deepcopy(doc.drawings.get(p, [])))
             cal = doc.calibrations.get(p)
             if p in doc.suggested_origins:
                 x, y = doc.suggested_origins[p]
@@ -195,6 +223,7 @@ class Session:
         # Share immutable PDF bytes and native glyph cache, never accept frozen paths from JS.
         doc = copy.copy(self.doc)
         doc._fills, doc.calibrations, doc.suggested_origins = {}, {}, {}
+        doc.drawings = {}
         seen = set()
         doc.page_sizes_mm = doc.checked_sizes(state.get("sizes", doc.page_sizes_mm))
         pages = state["pages"]
@@ -203,14 +232,19 @@ class Session:
         for p, blocks in enumerate(pages, 1):
             if single and p != state["page"]:
                 continue
-            items = []
+            items, drawings = [], []
             for block in blocks:
+                if "kind" in block:
+                    drawings.append(block)
+                    continue
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
                 if item.id in seen:
                     raise PaperInkError("书写区编号重复")
                 seen.add(item.id)
                 items.append(item)
             doc._fills[p] = items
+            if drawings:
+                doc.drawings[p] = checked_drawings(drawings, doc.page_sizes_mm[p-1], seen)
             origin = state["anchors"][p - 1]
             if origin is not None:
                 old = self.doc.calibrations.get(p)
@@ -248,6 +282,16 @@ class Session:
             raise PaperInkError("底稿已切换，请重试")
         p = state["page"]
         self.doc._check_page(p)
+        if op in ("drawingEffect", "eraseDrawings"):
+            size = self.doc.paper_size(state["size"], self.doc.pdf_page_sizes_mm[p-1])
+            drawings = checked_drawings(state["items"], size, set())
+            if op == "eraseDrawings":
+                from .drawing import erase_drawings
+                return erase_drawings(drawings, size, state["points"], state["radius"])
+            return transform_drawings(drawings, size, state["effect"])
+        if op == "importGcode":
+            path = self.pick("gcode")
+            return read_strokes(path) if path else None
         if op == "fontSample":
             key = self.font(state["font"])
             text = state.get("text", "")
@@ -321,6 +365,8 @@ def choose(window, extension, filename=None):
     kind = FileDialog.SAVE if filename else FileDialog.OPEN
     legacy = extension == "plx" and not filename
     filters = "PenLocus (*.plx;*.paperink)" if legacy else f"{extension.upper()} (*.{extension})"
+    if extension == "gcode" and not filename:
+        filters = "G-code (*.gcode;*.nc;*.tap;*.ngc)"
     if extension == "font":
         filters = "Writing fonts (*.ttf;*.otf;*.json;*.gz;*.txt)"
     result = None
@@ -338,6 +384,8 @@ def choose(window, extension, filename=None):
     if not path.suffix and filename:
         path = path.with_suffix("." + extension)
     allowed = (".plx", ".paperink") if legacy else ("." + extension,)
+    if extension == "gcode" and not filename:
+        allowed = (".gcode", ".nc", ".tap", ".ngc")
     if extension == "font":
         if path.is_symlink() or path.suffix.lower() not in EXTENSIONS:
             raise PaperInkError("请选择 TTF、OTF、域笔笔画字体或 graphics.txt")
@@ -418,8 +466,22 @@ def launch(root, *, on_start=None, hidden=False):
     session = Session(GlyphCatalog(preferred_font_asset(root)), lambda *args: choose(window, *args),
                       theme_path().parent / "fonts")
 
+    # Each window remembers its own layout. Only an actual exit publishes it.
+    panels = read_preferences("panels")
+
     def request(op, state):
+        nonlocal panels
         try:
+            if op == "preferences":
+                return {"data": dict(settings=read_preferences("settings"), panels=panels)}
+            if op == "settings":
+                write_preferences("settings", state)
+                return {"data": True}
+            if op == "panels":
+                if not all(type(state.get(k)) is bool for k in ("rail", "side")):
+                    raise PaperInkError("面板状态无效")
+                panels = dict(rail=state["rail"], side=state["side"])
+                return {"data": True}
             if op == "theme":
                 save_theme(state)
                 return {"data": True}
@@ -465,3 +527,8 @@ def launch(root, *, on_start=None, hidden=False):
                       gui="edgechromium", icon=str(shell_icon()))
     finally:
         worker.shutdown(wait=True)
+        if panels:
+            try:
+                write_preferences("panels", panels)
+            except OSError:
+                pass

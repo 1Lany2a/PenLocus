@@ -346,6 +346,54 @@ class DesktopTests(TestCase):
         self.assertGreater(b["x"], 140)
         self.assertEqual(b["a"], 4)
 
+    def test_drawing_text_order_and_reimport(self):
+        line = dict(id=2, kind="line", x=2, y=8, locked=True, dashed=True,
+                    paths=[[[0, 0], [3, 0]], [[5, 0], [8, 0]]])
+        self.state["pages"][0].insert(0, line)
+        self.state["options"].update(serpentine=True, return_to_start=True)
+        doc = self.session.snapshot(self.state)
+        self.assertEqual([p["fill_id"] for p in doc.preview_paths(1)], ["fill-001"]*8 + ["drawing-2"]*2)
+        self.call("save")
+        self.session.pick = lambda ext, name=None: self.root / ("ink.pdf" if ext == "pdf" else "output." + ext)
+        self.call("pdf")
+        with pymupdf.open(self.root / "ink.pdf") as pdf:
+            self.assertEqual(len(pdf[0].get_drawings()), 10)
+        self.assertEqual(self.call("review")["strokes"], 10)
+        self.call("gcode")
+        code = (self.root / "output.gcode").read_text("ascii")
+        paths = self.call("importGcode")
+        self.assertEqual(paths, replay_grbl(code)["strokes"])
+        self.assertEqual(paths[-2:], [[[-8, -4], [-5, -4]], [[-3, -4], [0, -4]]])
+        reopened = self.session.execute("open", {})
+        self.assertTrue(reopened["pages"][0][-1]["locked"])
+        self.assertEqual(reopened["nextId"], 3)
+        self.assertEqual(self.session.doc.preview_paths(1), doc.preview_paths(1))
+
+    def test_draw_only_bounds_and_dot(self):
+        stroke = dict(id=1, kind="pen", x=20, y=25, paths=[[[0, 0]]])
+        self.state["pages"] = [[stroke]]
+        self.state["options"]["dot_dwell_ms"] = 100
+        self.assertEqual(self.call("review")["dots"], 1)
+        self.call("gcode")
+        self.assertEqual(self.call("importGcode"), [[[10, 13]]])
+        for paths in ([], [[]], [[[201, 0]]], [[[0, 0], [0, 0]]], [[[float("nan"), 1]]], [[[True, 1]]]):
+            stroke["paths"] = paths
+            with self.assertRaises(core.PaperInkError):
+                self.call("review")
+        stroke["paths"] = [[[0, 0], [9, 6]]]
+        self.state["pages"][0].append(self.block)
+        with self.assertRaises(core.PaperInkError):
+            self.session.snapshot(self.state)
+
+    def test_import_linear_only(self):
+        path = self.root / "output.gcode"
+        path.write_text("g21 g90\nG0X10Y20\nG1X12 ; draw\nG91\nY-1\nG0 X8\nG1 Y2\nM30\n", "ascii")
+        self.assertEqual(self.call("importGcode"), [[[10, 20], [12, 20], [12, 19]], [[20, 19], [20, 21]]])
+        for bad in ("G20", "G92 X4", "G2 X2 I1", "M3 S10", "G1 Z-1", "G1 Z2 X1", "G1 X1 X2"):
+            path.write_text("G21\nG1 X1\n"+bad+"\n", "ascii")
+            with self.assertRaises(core.PaperInkError):
+                self.call("importGcode")
+
     def test_ui_is_local(self):
         html = page_html()
         self.assertIn("域笔PenLocus", html)

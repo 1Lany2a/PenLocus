@@ -9,13 +9,39 @@ const buttonNotes={
  importFont:['导入字体','将 TTF、OTF、域笔笔画 JSON、JSON.GZ 或 graphics.txt 添加到本机字体库。'],
  useFont:['应用字体','将选中的字体应用到当前文字或书写区，保留原有字号和间距。'],
  projectBtn:['打开工程','打开 .plx 工程并校验配套的 PDF 底稿，恢复文字、笔迹及标定。','Ctrl + Shift + O'],
- files:['文件','打开文件菜单，管理填写层、新建空白页或查看快捷键。'],
- save:['保存工程','将书写区、原点和出码设置另存为 .plx 工程，保留配套的 PDF。','Ctrl + S'],
+ files:['文件','导入 PDF 或 G-code、打开工程、新建空白底稿或填写层。'],
+ settingsBtn:['设置','自定义快捷键、默认纸张、网格和提示，也可重播新手指导。'],
+ '默认纸张大小':['默认纸张大小','选择启动时和新建空白底稿时默认使用的纸张。'],
+ '保存设置':['保存设置','在本机保存偏好，当前底稿尺寸保持不变。'],
+ '默认显示网格':['默认显示网格','指定打开底稿后首次进入绘制模式时是否显示网格。'],
+ '功能提示':['功能提示','鼠标停在按钮上时显示功能说明。'],
+ '重播新手指导':['重播新手指导','保存偏好并重新介绍各个面板和常用操作。'],
+ '恢复默认':['恢复默认','恢复出厂快捷键，点击确定并保存设置后生效。'],
+ '确定':['确定','确认当前选项，返回设置面板。'],
+ '应用':['应用','更新当前网格间距并显示网格。'],
+ '导入 G-code':['导入 G-code','按毫米读取 G0 和 G1 直线轨迹，有 Z 时仅保留正 Z 落笔部分。'],
+ '添加到本页':['添加到本页','按预览位置添加独立笔迹，不执行原始指令，可整体撤销。'],
+ textMode:['文本模式','左键拖出书写区，双击编辑文本，拖动边缘调整大小。'],
+ drawMode:['绘制模式','使用右侧工具画线或绘制图形，文字和图形可叠加。'],
+ toggleGrid:['辅助网格','显示或隐藏半透明辅助线，网格不会导出。'],
+ gridSize:['网格间距','按毫米调整当前网格的疏密，间距越小网格越密。'],
+ dash:['虚线','切换所选绘迹的虚实，未选中时设置下一笔的线型。空隙处抬笔。'],
+ 'effect-left':['左旋','将选中的绘迹绕共同中心逆时针旋转 90°。'],
+ 'effect-right':['右旋','将选中的绘迹绕共同中心顺时针旋转 90°。'],
+ 'effect-flip_x':['水平翻转','以选区中央的竖线为轴，左右翻转所选绘迹。'],
+ 'effect-flip_y':['垂直翻转','以选区中央的横线为轴，上下翻转所选绘迹。'],
+ '锁定笔迹':['锁定笔迹','锁定所选文字和绘图，防止编辑、移动或删除。'],
+ '解锁笔迹':['解锁笔迹','解除选中笔迹的保护，恢复编辑、移动和删除操作。'],
+ '复制笔迹':['复制笔迹','复制所选笔迹，使用 Ctrl + V 粘贴。','Ctrl + C'],
+ '粘贴笔迹':['粘贴笔迹','在当前鼠标位置粘贴之前复制的笔迹。','Ctrl + V'],
+ '删除笔迹':['删除笔迹','删除所选未锁定的笔迹，可以撤销。','Delete'],
+ '显示更多笔迹':['显示更多笔迹','继续显示这一页的后续笔迹。'],
+ save:['保存工程','将文字、绘制笔迹、原点和出码设置另存为 .plx 工程，保留配套的 PDF。','Ctrl + S'],
  export:['导出','将本页笔迹另存为 PDF，或进入 G-code 校对。'],
  undo:['撤销','恢复到上一次编辑前的状态，包括刚删除的书写区。','Ctrl + Z'],
  redo:['重做','重新执行刚刚撤销的编辑操作。','Ctrl + Y'],
  toggleRail:['页面缩略图','显示或收起左侧页面列表，点击缩略图可直接跳页。'],
- side:['属性面板','显示或收起右侧面板，查看本页书写区或调整所选内容。'],
+ side:['属性面板','显示或收起右侧面板，查看本页笔迹或调整所选内容。'],
  '锁定书写区':['锁定书写区','保护所选书写区的文字、排版、位置和尺寸，解锁后才能修改或删除。'],
  '解锁书写区':['解锁书写区','解除所选书写区的保护，恢复编辑、移动和删除操作。'],
  '纸张预设':['纸张预设','选择常见纸张规格，或在下方按毫米输入实测宽高。'],
@@ -35,9 +61,9 @@ const buttonNotes={
  '叠加预览':['叠加预览','将手写笔迹叠在 PDF 底稿上，检查填写位置是否对齐。'],
  '纯墨迹':['纯墨迹','隐藏原始底稿，只看本页新增笔迹和原点参考标记。'],
  '打开工程':['打开工程','选择已保存的工程文件，按提示加载与它匹配的 PDF。'],
- '新建填写层':['新建填写层','保留当前底稿，清空所有页面的书写区和标定记录。'],
+ '新建填写层':['新建填写层','保留当前底稿，清空全部文字、绘制笔迹和标定记录。'],
  '空白底稿':['空白底稿','选择纸张预设或输入实际宽高，创建一页空白底稿。'],
- '快捷键':['快捷键','查看画布操作、书写区选择和编辑命令对应的快捷键。'],
+ '快捷键':['快捷键','为常用操作设置组合键并查看画布和编辑操作。'],
  '墨迹 PDF':['墨迹 PDF','将本页实际书写轨迹保存为新的 PDF，底稿和原点标记不会导出。'],
  'G-code 校对':['G-code 校对','核对纸张原点和出码参数，通过虚拟回放检查指令后另存文件。'],
  '选择 PDF':['选择 PDF','选择保存工程时使用的原始 PDF，校验通过后再恢复填写位置。'],
@@ -61,24 +87,47 @@ const buttonNotes={
  '写后回程':['写后回程','选择书写完成后是否抬笔返回起点。']
 };
 function describeControl(t){
+ const note=controlNote(t);
+ if(!note)return;
+ const id=({originBtn:'origin',importBtn:'import',projectBtn:'open',textMode:'mode',drawMode:'mode',
+  '导入 PDF':'import','打开工程':'open','创建副本':'duplicate','空白底稿':'blank'})[t.id||t.dataset.action]||t.id;
+ if(Object.hasOwn(settings.keys,id)&&!t.disabled&&mode!=='anchor'&&!(id==='preview'&&mode==='preview'))
+  return [note[0],note[1],settings.keys[id].replaceAll('+',' + ')];
+ return note
+}
+function controlNote(t){
  const id=t.id,dlg=t.closest('dialog'),title=dlg?.getAttribute('aria-label')||'';
  const text=t.dataset.action||t.textContent.trim();
+ if(id==='selectAllStrokes')return t.getAttribute('aria-pressed')==='true'?['取消全选','清空全部勾选，保持多选模式。']:['全选','选中当前列表的全部笔迹，包括尚未展开的卡片。'];
+ if(id==='brush-eraser')return ['橡皮','单击或拖动擦除未锁定的绘迹，在右侧滚动调节半径。'];
+ if(id==='brush-polyline')return ['折线','左键逐点连接，右键或点击纸外结束，Esc 取消。'];
+ if(id.startsWith('brush-')){
+  const key=id.slice(6),name=shapeNames[key];
+  return [name,key==='pick'?'单击选中，拖框多选，拖动所选笔迹可移动。':key==='pen'?'按住左键连续绘制，松开后保存为一道独立笔迹。':'左键拖动绘制'+name+'，按住 Shift 可约束比例或方向。']
+ }
+ if(id==='draw-copy'||id==='multiCopy')return buttonNotes['复制笔迹'];
+ if(id==='draw-trash')return buttonNotes['删除笔迹'];
+ if(text==='导入 PDF')return buttonNotes.importBtn;
+ if(id==='applyPaper'&&title==='默认纸张大小')return buttonNotes['确定'];
  if(id==='winMax')return root.classList.contains('maximized')?['还原窗口','恢复最大化之前的窗口大小和位置。']:['最大化','将域笔扩展到当前屏幕的可用区域，保留任务栏。'];
- if(text==='清除'&&title==='清空填写层？')return ['清空填写层','移除所有页面的书写区和原点，可通过撤销恢复。'];
+ if(text==='清除'&&title==='清空填写层？')return ['清空填写层','移除所有页面的笔迹和原点，可通过撤销恢复。'];
  if(t.matches('.pv-close'))return ['关闭','关闭“'+title+'”窗口，返回上一步。','Esc'];
  if(t.matches('.thumbnail')){
   const n=Number(t.lastElementChild.textContent);
-  return ['第 '+n+' 页','切换到第 '+n+' 页，查看该页的 '+(pages[n-1]?.length||0)+' 个书写区。']
+  return ['第 '+n+' 页','切换到第 '+n+' 页，查看该页的 '+(pages[n-1]?.length||0)+' 项笔迹。']
  }
- if(id==='multiSelect')return cardMode?['退出多选','取消卡片选择并返回本页书写区列表。']:['多选书写区','勾选多张卡片，一次锁定、解锁或删除选中的书写区。'];
+ if(id==='multiSelect')return cardMode||more.length?['退出多选','取消卡片选择并返回本页笔迹列表。']:['多选笔迹','勾选多张卡片，一次锁定、解锁或删除所选笔迹。'];
  if(id==='paperBtn')return ['更改纸张大小',mode==='edit'?'按实物设置本页宽高，书写区保持原来的毫米位置。':'返回编辑模式后可设置当前页的纸张宽高。'];
  if(id==='applyPaper')return text==='新建'?['新建空白底稿','按指定宽高新建一页空白底稿。']:['应用纸张大小','更新本页尺寸并清除本页原点，请重新核对位置。'];
  if(text==='取消'&&dlg?.querySelector('#paperWidth'))return ['取消','关闭纸张设置，保留当前底稿和尺寸。'];
  if(id==='lockBlock'&&pendingBox)return ['锁定书写区','输入文字后即可锁定这个书写区。'];
- if(t.matches('button[data-block][aria-pressed]'))return ['多选书写区','点击勾选或取消勾选该卡片，点击空白处退出多选。'];
+ if(t.matches('button[data-block]')){
+  if(cardMode)return ['多选笔迹','点击勾选或取消勾选这道笔迹，点击空白处退出多选。'];
+  if(pages[page]?.find(b=>b.id===+t.dataset.block)?.kind)return ['选择绘图','切换到绘制模式并选中这道笔迹，可复制、锁定或移动。']
+ }
  if(t.matches('button[data-block][aria-label]'))return ['已锁定','查看这个书写区的属性，解锁后才能编辑或删除。'];
  if(t.matches('.fontCard'))return [t.getAttribute('aria-label'),'选择这款字体进行对比，预览不会更改正文。'];
- if(title==='字体库'&&text==='完成')return ['完成','关闭字体库，已导入的字体可在书写属性中使用。'];
+ if(title==='字体库'&&text==='完成')return ['完成','关闭字体库，已导入的字体可在文本属性中使用。'];
  if(title==='字体库'&&text==='取消')return ['取消','保留已导入的字体，关闭字体库并保持原来的排版。'];
  if(t.matches('button.pv-card:not(.choice)'))return ['选择书写区','选中对应的书写区，在属性面板中编辑文字、排版和位置。'];
  if(t.matches('summary'))return buttonNotes['位置与尺寸'];
@@ -109,7 +158,7 @@ function describeControl(t){
   return [a,'将'+(scoped()?'选中文字所在的段落':'所选书写区的各行文字')+'在书写区内'+a+'。']
  }
  if(id==='copyBlock')return buttonNotes['复制书写区'];
- if(id==='delete')return buttonNotes['删除书写区'];
+ if(id==='delete')return buttonNotes[cardMode||drawing?'删除笔迹':'删除书写区'];
  if(text==='取消')return ['取消',!dlg?'放弃本次标定调整，保留原来的书写原点。':title.includes('清除')?'保留本页的标定记录，返回原点设置。':title.includes('底稿')?'停止打开这份工程，继续查看当前文档。':'保留当前文档和未保存的修改，取消这次替换。'];
  const note=buttonNotes[id]||buttonNotes[text];
  if(!note)return null;
@@ -132,7 +181,7 @@ function mountButtonHelp(){
   tip.hidden=true
  };
  function show(t){
-  if(!t.isConnected||!t.getClientRects().length||drag)return hide();
+  if(!settings.hints||!t.isConnected||!t.getClientRects().length||drag||$('tour'))return hide();
   const note=describeControl(t);if(!note)return hide();
   const [name,body,key]=note;
   tip.replaceChildren(row(el('strong','',name),key?el('span','hintKey',key):el('span','')),el('div','hintBody',body));

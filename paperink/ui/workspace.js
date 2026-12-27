@@ -1,0 +1,188 @@
+'use strict';
+
+const commands={
+ import:['导入 PDF','Ctrl+O',()=>loadDocument('import')],
+ open:['打开工程','Ctrl+Shift+O',()=>loadDocument('open')],
+ blank:['空白底稿','Ctrl+N',()=>paperDialog(true)],
+ save:['保存工程','Ctrl+S',save],
+ preview:['预览 / 返回编辑','Ctrl+P',switchPreview],
+ export:['导出','Ctrl+E',()=>$('export').click()],
+ origin:['原点标定','Ctrl+K',()=>startAnchor()],
+ fit:['适合窗口','Ctrl+0',()=>smoothZoom(0)],
+ duplicate:['创建副本','Ctrl+D',()=>duplicate()],
+ mode:['切换文本 / 绘制','Ctrl+M',()=>setDrawing(!drawing)]
+};
+const defaultKeys=Object.fromEntries(Object.entries(commands).map(([k,v])=>[k,v[1]]));
+const validKey=k=>typeof k==='string'&&/^Ctrl\+(Shift\+)?[A-Z0-9]$/.test(k)&&!/[ACVXYZ]$/.test(k);
+let settings={snake:false,back:false,dwell:false,exportDefaults:false,paper:[210,297],grid:true,spacing:5,keys:{...defaultKeys},guided:false,hints:true};
+let panelWrite=Promise.resolve();
+function rememberPanels(){
+ const state={rail:railOpen,side:sideOpen};
+ panelWrite=panelWrite.then(()=>requestNative('panels',state)).catch(()=>toast('未能记录面板状态'))
+}
+async function initializeWorkspace(){
+ try{
+  const data=await requestNative('preferences',{}),p=data.settings,panels=data.panels;
+  if(typeof panels.rail==='boolean')railOpen=panels.rail;
+  if(typeof panels.side==='boolean')sideOpen=panels.side;
+  for(const k of ['grid','guided','hints','snake','back','dwell','exportDefaults'])if(typeof p[k]==='boolean')settings[k]=p[k];
+  if(Array.isArray(p.paper)&&p.paper.length===2&&p.paper.every(v=>Number.isFinite(v)&&v>=6&&v<=2000))settings.paper=p.paper;
+  if(Number.isFinite(p.spacing)&&p.spacing>=1&&p.spacing<=100)settings.spacing=p.spacing;
+  const keys=Object.keys(commands);
+  if(keys.every(k=>validKey(p.keys?.[k]))&&new Set(keys.map(k=>p.keys[k])).size===keys.length)
+   settings.keys=Object.fromEntries(keys.map(k=>[k,p.keys[k]]))
+ }catch{toast('未能读取偏好，已使用默认设置')}
+ rememberPanels();
+ await openDocument('blank',{size:settings.paper});
+ if(source&&!settings.guided)startTour()
+}
+function runShortcut(e){
+ if(!e.ctrlKey||e.altKey||e.metaKey||!source)return false;
+ const key='Ctrl+'+(e.shiftKey?'Shift+':'')+(e.code?.startsWith('Digit')?e.code.slice(-1):e.key.toUpperCase());
+ const id=Object.keys(commands).find(name=>settings.keys[name]===key);
+ if(!id)return false;
+ if(['duplicate','mode','fit'].includes(id)&&e.target.matches('input,textarea,select'))return false;
+ e.preventDefault();
+ if(!e.repeat&&mode!=='anchor')commands[id][2]();
+ return true
+}
+function keySettings(draft){
+ const list=col();
+ const restore=btn('恢复默认',()=>{keys={...defaultKeys};show()});
+ let keys={...draft.keys};
+ const done=btn('确定',()=>{draft.keys=keys;d.close()},true);
+ const d=dialog('快捷键',col(el('small','pv-muted','点击组合键后按下 Ctrl 或 Ctrl + Shift 加字母或数字。'),list,
+  rule(),...[
+   ['撤销 / 重做','Ctrl+Z / Ctrl+Y'],['复制 / 粘贴','Ctrl+C / Ctrl+V'],['连续 / 逐个选择','Shift / Ctrl + 单击'],
+   ['微移 0.5 / 5 mm','方向键 / Shift + 方向键'],['平移 / 缩放','右键拖动 / 滚轮'],['翻页','PgUp / PgDn'],['取消 / 返回','Esc']
+  ].map(([title,k])=>row(title,el('kbd','',k))),row(restore,done)));
+ function show(){
+  list.replaceChildren(...Object.entries(commands).map(([id,[title]])=>{
+   const input=el('input','pv-input shortcutKey');
+   input.readOnly=true;input.value=keys[id];input.setAttribute('aria-label',title);
+   input.onkeydown=e=>{
+    if(['Escape','Tab','Control','Shift'].includes(e.key))return;
+    e.preventDefault();
+    const key='Ctrl+'+(e.shiftKey?'Shift+':'')+(e.code?.startsWith('Digit')?e.code.slice(-1):e.key.toUpperCase());
+    if(!e.ctrlKey||e.metaKey||e.altKey||!validKey(key)){warn('请选择其他组合，保留系统编辑快捷键。',d);return}
+    if(Object.keys(keys).some(k=>k!==id&&keys[k]===key)){warn('这个组合键已被占用',d);return}
+    keys[id]=input.value=key
+   };
+   return row(title,input)
+  }))
+ }
+ show()
+}
+$('settingsBtn').onclick=()=>{
+ const draft=structuredClone(settings);
+ const paper=choice('paper','默认纸张大小',paperLabel(...draft.paper),()=>{
+  const update=size=>{draft.paper=size;paper.querySelector('small').textContent=paperLabel(...size)};
+  paperDialog(true,update,draft.paper)
+ });
+ const size=dimension('默认网格间距',draft.spacing,1,100,v=>draft.spacing=v);
+ const d=dialog('设置',col(
+  paper,choice('keys','快捷键','自定义常用操作，查看鼠标与键盘操作',()=>keySettings(draft)),
+  row('绘制时默认显示网格',toggle('默认显示网格',draft.grid,v=>draft.grid=v)),size,
+  row('悬停显示功能提示',toggle('功能提示',draft.hints,v=>draft.hints=v)),
+  rule(),el('strong','','G-code 导出默认值'),
+  ...[['snake','弓形书写'],['back','完成后抬笔回到起点'],['dwell','单点停留']].map(([key,name])=>
+   row(name,toggle(name,draft[key],v=>{draft[key]=v;draft.exportDefaults=true}))),
+  rule(),row(btn('重播新手指导',()=>apply(true)),btn('保存设置',()=>apply(false),true))
+ ));
+ async function apply(tour){
+  if(d.inert)return;
+  size.control.onchange();
+  d.inert=true;
+  try{
+   await requestNative('settings',draft);
+   if(draft.grid!==settings.grid)grid=draft.grid;
+   if(draft.spacing!==settings.spacing)spacing=draft.spacing;
+   settings=draft;syncDrawingTools();d.close();
+   if(tour)startTour();else toast('设置已保存')
+  }catch(error){d.inert=false;warn(error.message,d)}
+ }
+};
+
+// A transparent modal traps focus. Only the area outside the moving cutout is shaded.
+function startTour(){
+ if($('tour')||!source)return;
+ const fromPreview=mode==='preview';
+ if(fromPreview)switchPreview();
+ const wasDrawing=drawing,wasGrid=grid,oldScroll=$('content').scrollTop;
+ function demonstrate(on){
+  const next=on||wasDrawing,showGrid=on||wasGrid;
+  if(drawing===next&&grid===showGrid)return;
+  drawing=next;grid=showGrid;
+  syncDrawingTools();inspect();paint();sync()
+ }
+ const steps=[
+  ['files','从文件开始','导入 PDF、打开工程或新建空白底稿。已有 G-code 也可以按原尺寸添加到当前页。'],
+  ['libraryBtn','字体库','输入样字对比实际笔迹，也可以导入本机字体。'],
+  ['settingsBtn','设置','调整默认纸张、快捷键和绘制网格，随时从这里重播指导。'],
+  ['rail','页面','点击缩略图切换页面。每页都有自己的纸张尺寸和书写原点。'],
+  ['viewport','在纸上操作','文本模式下左键拖出书写区，双击编辑，拖边缘调整大小。右键拖动平移，滚轮缩放。'],
+  ['originBtn','标定书写原点','在底稿上选一个容易找到的点。机器笔尖对准纸上同一点后，所有笔迹就有了定位依据。'],
+  ['paperBtn','纸张大小','按实际纸张设置宽高。更改尺寸后请重新标定原点。'],
+  ['editModes','文本和绘制','两类笔迹可以叠加。绘制模式下左键画线，右键单击选中，用右上角网格辅助定位。'],
+  ['drawPalette','绘制工具','左键画一笔，右键单击选中，再右击可打开菜单。拖动已选绘迹可整体移动，选择工具可框选多笔。'],
+  ['gridTools','辅助网格','点击网格图标显示或隐藏辅助线，点击间距可调整疏密。预览和导出时会隐藏网格。'],
+  ['inspect','笔迹与属性','点击空白处查看本页笔迹。选中文字可改字体和间距，选中绘迹可旋转、翻转或改为虚线。'],
+  ['scale','缩放和面板','缩放、恢复实际大小或让整张纸适合窗口。工具栏两端可收起侧栏。'],
+  ['history','撤销和重做','文字和绘图共用编辑历史。撤销后可以重做。'],
+  ['theme','主题','切换深浅主题，下次启动会保留选择。'],
+  ['save','保存工程','将文字、绘图和标定保存为 .plx，和配套 PDF 一起保管。'],
+  ['preview','预览','隐藏选框和网格，检查叠加效果或单独查看墨迹。'],
+  ['export','导出','导出墨迹 PDF 或校对 G-code。写字机先写文字再绘图，生成的文件需要导入上位机。']
+ ];
+ let index=0,frame;
+ const d=el('dialog',''),hole=el('div','tourHole'),head=el('strong',''),body=el('div',''),count=el('small','pv-muted');
+ d.id='tour';d.setAttribute('aria-label','新手指导');
+ const prev=btn('上一步',()=>show(index-1)),next=btn('下一步',()=>show(index+1),true);
+ const card=el('div','pv-panel tourCard',row(head,count),body,row(btn('跳过',()=>d.close()),el('div','line',prev,next)));
+ card.setAttribute('aria-live','polite');
+ d.append(hole,card);root.append(d);d.showModal();
+ function placeStep(){
+  const target=$(steps[index][0]);if(!target)return;
+  const rect=target.getBoundingClientRect();
+  const x=Math.max(4,rect.left-5),y=Math.max(4,rect.top-5),w=rect.width+10,h=rect.height+10;
+  Object.assign(hole.style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px'});
+  const cw=card.offsetWidth,ch=card.offsetHeight;
+  let left=x+(w-cw)/2,top=y+h+14;
+  if(top+ch>innerHeight-10){
+   if(y>ch+24)top=y-ch-14;
+   else{left=x>cw+24?x-cw-14:x+w+14;top=y+(h-ch)/2}
+  }
+  card.style.left=clamp(left,10,innerWidth-cw-10)+'px';
+  card.style.top=clamp(top,10,innerHeight-ch-10)+'px'
+ }
+ function show(i){
+  if(i>=steps.length){d.close();return}
+  index=Math.max(0,i);
+  const [id,name,description]=steps[index];
+  $('rail').hidden=id!=='rail'&&!railOpen;
+  $('inspect').hidden=!['inspect','drawPalette'].includes(id)&&(!sideOpen||innerWidth<=740);
+  demonstrate(id==='drawPalette'||id==='gridTools');
+  if(id==='drawPalette')$('content').scrollTop=0;
+  head.textContent=name;body.textContent=description;count.textContent=(index+1)+' / '+steps.length;
+  prev.disabled=!index;next.textContent=index===steps.length-1?'完成':'下一步';
+  placeStep();clearTimeout(frame);frame=setTimeout(placeStep,270);
+  if(!reducedMotion.matches)body.animate([{opacity:.1},{opacity:1}],fadeTiming);
+  next.focus({preventScroll:true})
+ }
+ d.onkeydown=e=>{
+  if(e.key==='ArrowRight')show(index+1);
+  if(e.key==='ArrowLeft')show(index-1)
+ };
+ window.addEventListener('resize',placeStep);
+ d.onclose=()=>{
+  clearTimeout(frame);window.removeEventListener('resize',placeStep);
+  $('rail').hidden=!railOpen;$('inspect').hidden=!sideOpen;d.remove();fit();
+  demonstrate(false);$('content').scrollTop=oldScroll;
+  if(fromPreview)switchPreview();
+  if(!settings.guided){
+   settings.guided=true;
+   requestNative('settings',settings).catch(()=>toast('未能记录指导状态'))
+  }
+ };
+ show(0)
+}

@@ -84,7 +84,7 @@ def serve(workspace):
                     packet["result"] = dict(protocolVersion=version if version in VERSIONS else VERSIONS[0],
                                             capabilities={"tools": {"listChanged": False}},
                                             serverInfo=dict(name="penlocus", version=__version__),
-                                            instructions="文件名相对工作目录。页码从 1 开始，单位 mm。每次编辑后使用返回的新工程。导入字体会持久写入本机字体库。修改纸张尺寸后需重新核对原点。")
+                                            instructions="文件名相对工作目录。页码从 1 开始，单位 mm。文字块用字符串 ID，绘迹用 list_drawings 返回的整数 ID。每次编辑后使用返回的新工程。导入字体会持久写入本机字体库。修改纸张尺寸后需重新核对原点。")
                     initialized = True
                 elif method == "ping":
                     packet["result"] = {}
@@ -122,8 +122,12 @@ def main(mcp=False):
                     continue
                 options = dict(required=required or (name.startswith("render_") and key == "output"),
                                default=argparse.SUPPRESS, help=rule.get("description"))
-                if rule["type"] == "array":
+                if key == "points_mm":
+                    options["type"] = json.loads
+                elif rule["type"] == "array":
                     options["nargs"] = "+"
+                    if rule["items"]["type"] == "integer":
+                        options["type"] = int
                 elif rule["type"] == "boolean":
                     options["action"] = argparse.BooleanOptionalAction
                 else:

@@ -18,7 +18,8 @@ function setMaximized(on){
  b.replaceChildren(icon(on?'restore':'maximize'));
  b.setAttribute('aria-pressed',String(on))
 }
-function controlWindow(action){
+async function controlWindow(action){
+ if(action==='close')await panelWrite;
  return requestNative('window',action).catch(()=>toast('无法调整窗口'))
 }
 $('windowControls').append(
@@ -85,11 +86,14 @@ function openDocument(op,args={}){
  return perform(async()=>{
   const data=await requestNative(op,args);
   if(!data)return;
-  cardMode=false;lastProblem="";$('canvasWarning').classList.remove('visible');
+  drawing=false;grid=settings.grid;spacing=settings.spacing;
+  cardMode=false;cardLimit=100;lastProblem="";$('canvasWarning').classList.remove('visible');
   pendingBox=null;previousPaper?.remove();previousPaper=null;
   source={version:data.version,images:new Map(),blank:data.blank,fontErrors:data.fontErrors};
   sizes=data.sizes;pages=data.pages;anchors=data.anchors;page=data.first;
-  options=data.options;fonts=data.fonts;seq=data.nextId-1;
+  options=data.options;
+  if(op!=='open')applyExportDefaults();
+  fonts=data.fonts;seq=data.nextId-1;
   selected=pivot=copy=anchor=priorSelection=null;
   more=[];undo=[];redo=[];lastKey='';mode='edit';inkOnly=false;
   panX=panY=zoom=0;view.scrollLeft=view.scrollTop=0;
@@ -138,6 +142,7 @@ function inkKey({locked,...geometry}){
  return JSON.stringify(geometry)
 }
 function currentInk(b){
+ if(b.kind)return null;
  const item=inkCache.get(b.id);
  return item?.key===inkKey(b)?item:null
 }
@@ -181,6 +186,7 @@ async function typeset(){
  }
 }
 function layout(b,current=currentInk(b)){
+ if(b.kind)return {overflow:false};
  if(current?.lines)return {lines:current.lines,overflow:current.overflow||!!current.missing.length};
  const h=b.size;
  return {lines:[{a:0,z:b.text.length,chars:[],w:0,h,top:0,x:b.x+.5,y:b.y+h+.5}],overflow:!!current?.error}
@@ -197,8 +203,6 @@ function drawInk(b,ink=currentInk(b)||(mode==='edit'&&b.text?inkCache.get(b.id):
  return '<g transform="translate('+(b.x-ink.x)+' '+(b.y-ink.y)+')"><path d="'+ink.path+'" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width=".43"/>'+dots+'</g>'
 }
 
-$('importBtn').onclick=()=>loadDocument('import');
-$('projectBtn').onclick=()=>loadDocument('open');
 $('save').onclick=save;
 
 function sampleDrawing(data){
@@ -220,11 +224,25 @@ function sampleDrawing(data){
 $('libraryBtn').onclick=()=>{
  if(!source||busy)return;
  closeFontList();
- const edit=mode==='edit'&&!!selectedItem(),locked=group().some(b=>b.locked);
+ const edit=mode==='edit'&&!!selectedItem()&&!group().some(b=>b.kind),locked=group().some(b=>b.locked);
  const current=edit?common('font'):null;
  let index=current,revision=0,delay;
  const trial=el('input','pv-input'),list=el('div','fontGrid'),count=el('small','pv-muted');
- trial.id='sampleText';trial.autofocus=true;trial.type='search';trial.placeholder='输入文字，对比各款字体';trial.maxLength=16;
+ trial.id='sampleText';const search=el('input','pv-input');
+ search.id='fontSearch';search.autofocus=true;search.type='search';search.placeholder='搜索字体名称';
+ search.setAttribute('aria-label','搜索字体名称');
+ search.oninput=()=>{
+  const query=search.value.trim().toLowerCase();
+  let total=0;
+  [...list.children].forEach((card,i)=>{
+   card.hidden=!fonts[i].toLowerCase().includes(query);
+   if(!card.hidden)total++
+  });
+  list.scrollTop=0;
+  count.textContent=total?total+' 款':'未找到匹配字体';
+  apply.disabled=index===null||locked||index===current||list.children[index]?.hidden||list.children[index]?.disabled
+ };
+ trial.type='search';trial.placeholder='输入文字，对比各款字体';trial.maxLength=16;
  trial.setAttribute('aria-label','预览文字');
  const add=btn('导入字体',importFace);add.prepend(icon('plus'));add.id='importFont';
  const apply=btn(scoped()?'应用到选中文字':'应用到书写区',()=>{
@@ -236,7 +254,7 @@ $('libraryBtn').onclick=()=>{
  const close=btn(edit?'取消':'完成',()=>d.close(),!edit);
  const info=el('span','pv-muted clip');info.setAttribute('role','status');
  const d=dialog('字体库',el('div','libraryBody',
-  row(trial,add),list,row(info,el('div','line',close,apply))
+  row(search,add),list,trial,row(info,el('div','line',close,apply))
  ));
  d.classList.add('fontLibrary');
  d.querySelector('h2').append(count);
@@ -285,7 +303,7 @@ $('libraryBtn').onclick=()=>{
  }
  function show(i){
   clearTimeout(delay);
-  count.textContent=fonts.length+' 款';
+  search.value='';count.textContent=fonts.length+' 款';
   list.replaceChildren(...fonts.map(card));selectFace(i);
   if(i!==null)list.children[i].scrollIntoView({block:'nearest'});
   refresh(++revision)
@@ -305,34 +323,36 @@ $('libraryBtn').onclick=()=>{
  trial.oninput=e=>{
   clearTimeout(delay);
   const token=++revision;
-  if(!e.isComposing)delay=setTimeout(()=>{
+  delay=setTimeout(()=>{
    for(const area of list.querySelectorAll('.fontExample'))area.setAttribute('aria-busy','true');
    refresh(token)
-  },250)
+  },160)
  };
+ trial.oncompositionend=()=>trial.oninput();
  d.onclose=()=>{clearTimeout(delay);revision++};
  show(index);
  if(source.fontErrors)warn(source.fontErrors+' 个本地字体文件无法读取，已跳过',d)
 };
 $('files').onclick=()=>{
  const d=dialog('文件',col(
+  choice('doc','导入 PDF','选择 PDF 作为新底稿',()=>{d.close();loadDocument('import')}),
   choice('folder','打开工程','读取 .plx 和配套底稿',()=>{d.close();loadDocument('open')}),
+  choice('code','导入 G-code','按 XY 坐标将落笔轨迹添加到本页',()=>{d.close();importGcode()}),
   choice('doc','空白底稿','选择纸张大小并新建一页',()=>{d.close();paperDialog(true)}),
-  choice('roll','新建填写层','保留底稿，清空书写区和原点',()=>{
+  choice('roll','新建填写层','保留底稿，清空所有笔迹和原点',()=>{
    d.close();
    if(blocked(pages.flat()))return;
    if(pendingBox||cardMode)select(null);
-   const confirm=dialog('清空填写层？',col('将清除全部页面的书写区和原点。',row(btn('取消',()=>confirm.close()),btn('清除',()=>{
+   const confirm=dialog('清空填写层？',col('将清除全部页面的文字、绘制笔迹和原点。',row(btn('取消',()=>confirm.close()),btn('清除',()=>{
     confirm.close();record();pages=pages.map(()=>[]);anchors=pages.map(()=>null);
     mode='edit';more=[];pivot=selected=copy=null;render()
    },true))))
-  }),
-  choice('keys','快捷键','查看画布与编辑操作',()=>{d.close();help()})
+  })
  ))
 };
 $('export').onclick=()=>{
  if(!ready())return;
- if(!pages[page].some(b=>b.text.trim())){toast('本页还没有笔迹');return}
+ if(!pages[page].some(b=>b.kind||b.text.trim())){toast('本页还没有笔迹');return}
  const d=dialog('导出第 '+(page+1)+' 页',col(
   choice('doc','墨迹 PDF','仅保存新增笔迹，不包含底稿',()=>{
    d.close();perform(async()=>{const name=await requestNative('pdf',payload());if(name)toast('已导出 · '+name)})
@@ -340,12 +360,29 @@ $('export').onclick=()=>{
   choice('code','G-code 校对','确认原点，回放笔迹并保存 GRBL 指令',()=>{d.close();startAnchor(true)})
  ))
 };
-function review(){
+function applyExportDefaults(){
+ options.return_to_start=settings.back;
+ options.dot_dwell_ms=settings.dwell?(options.dot_dwell_ms??50):null;
+ if(settings.snake)options.serpentine=true;else delete options.serpentine
+}
+function review(useDefaults=true){
+ const preset=useDefaults&&settings.exportDefaults;
  const back=el('input',''),dot=el('input',''),snake=el('input','');
  back.type=dot.type=snake.type='checkbox';
- snake.id='serpentine';snake.checked=!!options.serpentine;
- back.checked=options.return_to_start;dot.checked=options.dot_dwell_ms!==null;
+ snake.id='serpentine';snake.checked=preset?settings.snake:!!options.serpentine;
+ back.checked=preset?settings.back:options.return_to_start;dot.checked=preset?settings.dwell:options.dot_dwell_ms!==null;
  const z=dimension('落笔 Z',options.pen_down_mm,.01,12,()=>{},'mm','penDown');
+ const zHint=el('span','pv-muted');
+ function updateZHint(){
+  const input=z.control,n=input.valueAsNumber;
+  zHint.textContent=Number.isFinite(n)&&!input.validity.rangeUnderflow&&!input.validity.rangeOverflow
+   ? `请将笔尖悬停在书写原点正上方 ${round(n)} mm 处，再在上位机中将 Z 轴工作坐标清零。`
+   : `请输入 ${input.min} 至 ${input.max} mm 之间的落笔 Z 值。`
+ }
+ z.append(zHint);
+ z.control.addEventListener('input',updateZHint);
+ z.control.addEventListener('change',updateZHint);
+ updateZHint();
  const duration=dimension('停留时间',options.dot_dwell_ms??50,10,5000,()=>{},'ms','dwell');
  duration.hidden=!dot.checked;dot.onchange=()=>duration.hidden=!dot.checked;
  const check=el('label','check',dot,'单点停留');check.id='dotCheck';
@@ -372,7 +409,7 @@ function showReview(result){
    row('书写顺序',options.serpentine?'弓形书写':'常规书写'),row('进给速度',result.feed+' mm/min'),row('落笔 Z',options.pen_down_mm+' mm'),
    row('单点笔画',result.dots+' 笔'),row('终点 XY',result.end.join(' , ')+' mm')),
   el('span','pv-muted','已逐笔核对指令。未连接设备，未测量实际行程或笔压。'),
-  row(btn('返回设置',()=>{d.close();review()}),btn('保存 G-code',()=>{
+  row(btn('返回设置',()=>{d.close();review(false)}),btn('保存 G-code',()=>{
    d.close();perform(async()=>{
     const name=await requestNative('gcode',payload());
     if(name)toast('已保存 · '+name+' · 未发送至设备')
@@ -382,4 +419,4 @@ function showReview(result){
 }
 root.addEventListener('dragover',e=>e.preventDefault());
 root.addEventListener('drop',e=>e.preventDefault());
-window.addEventListener('pywebviewready',()=>openDocument('blank'),{once:true});
+window.addEventListener('pywebviewready',initializeWorkspace,{once:true});
