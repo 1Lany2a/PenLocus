@@ -296,7 +296,7 @@ class CalibrationDialog:
         self.doc.clear_calibration(self.page)
         self.saved = True
         self.app.calibration_changed()
-        self.app.set_status("已清除第 %d 页的纸张原点，文字和墨迹预览保留；重新确认前不能出码。" % self.page)
+        self.app.set_status("已清除第 %d 页的纸张原点，文字和笔迹预览保留；重新确认前不能出码。" % self.page)
         self.window.destroy()
 
     def cancel(self):

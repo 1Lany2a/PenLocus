@@ -71,7 +71,7 @@ function warn(text,dialog=null){
 function toast(text){clearTimeout(timer);$('toast').textContent=text;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,2300)}
 const rule=()=>el('hr','rule'), clamp=(n,a,b)=>Math.max(a,Math.min(b,n)),round=n=>Math.round(n*1000)/1000;
 let fonts=[],seq=0;
-const newTextDefaults=()=>({text:'',size:6.5,gap:0,line:14,align:'start',font:0,random:true,power:50,seed:37});
+const newTextDefaults=()=>({text:'',size:6.5,gap:0,line:14,align:'start',font:0,random:true,power:50,seed:37,simulation:{vertical:50}});
 let textDefaults=newTextDefaults();
 function make(text,x,y,w,h,size=textDefaults.size){
  return {...structuredClone(textDefaults),id:++seq,text,x,y,w,h,size}
@@ -527,7 +527,7 @@ function syncControls(){
   const v=common(k);c.value=v??'';c.placeholder='混合'
  }
  if($('length'))$('length').textContent=scoped()?'已选 '+Array.from(b.text.slice(range.a,range.b)).length+' 字':Array.from(b.text.replace(/\s/g,'')).length+' 字';
- $('info').textContent=more.length?'已选 '+(more.length+1)+' 项':editID?'编辑文字':pages[page].length+' 项笔迹'
+ $('info').textContent=more.length?'已选 '+(more.length+1)+' 项':editID?'编辑文字':pageItemCounts(page)
 }
 function formatBar(m){
  m.className='format';
@@ -776,17 +776,43 @@ function slider(name,id,value,change,min=0,max=100,step=1,unit='%'){
  },{passive:false});
  return row(caption,input,output)
 }
+function parameterSlider(name,id,value,change,min=0,max=100,step=1,unit='%'){
+ const number=el('input','pv-input');
+ number.inputMode=step<1?'decimal':'numeric';
+ number.setAttribute('aria-label',name);
+ const line=slider(name,id,value,v=>{number.value=v;change(v)},min,max,step,unit);
+ const range=line.querySelector('input');
+ number.value=range.value;
+ line.classList.add('parameterRow');
+ line.lastChild.replaceWith(el('div','dim parameterValue',number,el('span','',unit.trim())));
+ const format=step<1?/^\d(?:\.\d?)?$/:/^\d{1,3}$/;
+ function allowed(text){return text===''||(format.test(text)&&Number(text)<=max)}
+ number.onbeforeinput=e=>{
+  if(e.data==null||!e.inputType.startsWith('insert'))return;
+  const next=number.value.slice(0,number.selectionStart)+e.data+number.value.slice(number.selectionEnd);
+  if(!allowed(next))e.preventDefault()
+ };
+ number.oninput=()=>{
+  if(!allowed(number.value)){number.value=range.value;return}
+  if(number.value!==''&&+number.value>=min){range.value=number.value;change(+range.value)}
+ };
+ number.onblur=()=>{number.value=range.value};
+ number.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();number.blur()}};
+ return line
+}
 function simulationSettings(b){
  if(blocked())return;
  const settings=b.simulation||{},changes={},strengths=b.strengths?.slice()||Array(5).fill(b.power);
  const changed=new Set();
  const ink=['字高变化','字宽变化','倾斜角度','笔画偏移','笔画弯曲'].map((name,i)=>
-  slider(name,'variation'+i,strengths[i],v=>{strengths[i]=v;changed.add(i)}));
+  parameterSlider(name,'variation'+i,strengths[i],v=>{strengths[i]=v;changed.add(i)}));
  const d=dialog('手写模拟参数',col(
-  el('strong','','随机笔迹'),...ink,rule(),el('strong','','随机涂改'),
-  slider('连续涂改两字的概率','pairChance',settings.pair??30,v=>changes.pair=v),
-  slider('划线位置','strikeHeight',settings.height??50,v=>changes.height=v,25,75),
-  slider('重写间隔','rewriteGap',settings.gap??.6,v=>changes.gap=v,0,5,.1,' mm'),
+  el('strong','','随机笔迹'),...ink,
+  parameterSlider('上下浮动','verticalShift',settings.vertical??0,v=>changes.vertical=v),
+  rule(),el('strong','','随机涂改'),
+  parameterSlider('连续涂改两字的概率','pairChance',settings.pair??30,v=>changes.pair=v),
+  parameterSlider('划线位置','strikeHeight',settings.height??50,v=>changes.height=v,25,75),
+  parameterSlider('重写间隔','rewriteGap',settings.gap??.6,v=>changes.gap=v,0,5,.1,' mm'),
   row(btn('取消',()=>d.close()),btn('应用参数',()=>{
    d.close();
    if(!changed.size&&!Object.keys(changes).length)return;
@@ -1142,7 +1168,7 @@ function sync(){
  }
  syncHistory();
  $('dirty').textContent=dirtyLabel();
- $('info').textContent=mode==='anchor'?(anchor?'已选书写原点':'请选择书写原点'):mode==='preview'?previewStatus():more.length?'已选 '+(more.length+1)+' 项':pages[page].length+' 项笔迹';
+ $('info').textContent=mode==='anchor'?(anchor?'已选书写原点':'请选择书写原点'):mode==='preview'?previewStatus():more.length?'已选 '+(more.length+1)+' 项':pageItemCounts(page);
  let b=selectedItem();
  syncProblem();
  if(b){
@@ -1152,6 +1178,14 @@ function sync(){
 }
 function setTool(t){
  tool='pick';view.dataset.tool=space?'hand':mode==='anchor'?'anchor':mode==='preview'?'hand':'pick';sync()
+}
+function pageItemCounts(i){
+ let texts=0,drawings=0;
+ for(const b of pages[i]){
+  if(b.kind)drawings++;
+  else if(b.text.trim())texts++
+ }
+ return '文本 '+texts+' · 绘迹 '+drawings
 }
 function previewStatus(){
  return inkOnly==='route'?'浅色抬笔 · 深色落笔':'只读预览'
@@ -1206,7 +1240,7 @@ function render(){stopZoom();stopEdit();hideMenu();tap=null;
  const pr=$('preview');pr.replaceChildren(icon(preview?'edit':'eye'),el('span','txt',preview?'编辑':'预览'));label(pr,preview?'编辑 · Esc':'预览');pr.disabled=align;
  $('export').disabled=align;$('files').disabled=align;$('save').disabled=align;$('side').hidden=preview||align;
  if(preview){
-  if(!m.childElementCount)m.append(btn('叠加预览',()=>setPreviewLayer(false)),btn('纯墨迹',()=>setPreviewLayer(true)),btn('书写路径',()=>setPreviewLayer('route')));
+  if(!m.childElementCount)m.append(btn('叠加预览',()=>setPreviewLayer(false)),btn('纯笔迹',()=>setPreviewLayer(true)),btn('书写路径',()=>setPreviewLayer('route')));
   setPreviewLayer(inkOnly)
  }else{showRoute(false);m.replaceChildren();m.removeAttribute('data-indicator')}
  originTools($('originTools'),align);
@@ -1593,10 +1627,10 @@ function anchorPane(){
   b.classList.remove('quiet');b.firstElementChild.style.transform='rotate('+[180,-90,90,0][i]+'deg)';nudge.append(b)
  }
  nudge.append(optionPicker('originStep','微调步长',[.01,.1,.5,1].map(v=>[v,v+' mm']),step,v=>step=+v));
- const confirm=btn(viaExport?'确认并校对':'确认原点',()=>{
+ const confirm=btn(viaExport?(exportNumbers.some(n=>n!==page+1&&!confirmedOrigin(n-1))?'确认并继续':'确认并校对'):'确认原点',()=>{
   if(!anchor||!readOriginInputs())return;
   let reviewNext=viaExport;if(anchors[page]?.suggested||JSON.stringify(anchors[page])!==JSON.stringify(anchor))record();anchors[page]={x:anchor.x,y:anchor.y};exitAnchor();
-  if(reviewNext)review();else toast('已标定第 '+(page+1)+' 页原点')
+  if(reviewNext)nextOrigin();else toast('已标定第 '+(page+1)+' 页原点')
  },true);confirm.id='originConfirm';
  let reset=btn('清除本页原点',()=>{
   let d=dialog('清除第 '+(page+1)+' 页原点？',row(btn('取消',()=>d.close()),btn('清除',()=>{d.close();record();anchors[page]=null;anchor=null;render()},true)))

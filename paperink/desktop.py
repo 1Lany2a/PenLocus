@@ -18,7 +18,7 @@ from .drawing import checked_drawings, read_strokes, transform_drawings
 from .core import _atomic_write
 from .font_library import EXTENSIONS, FontLibrary, sample
 from .machine import build_grbl_job, write_grbl_job
-from .preview import export_ink_pdf
+from .preview import export_ink_pdf, composite_pdf_bytes, ink_pdf_bytes
 from .replay import compare_grbl_job, replay_grbl
 
 
@@ -234,7 +234,7 @@ class Session:
                 raise PaperInkError("选区字体不可用")
         return item
 
-    def snapshot(self, state, *, single=False):
+    def snapshot(self, state, *, single=False, selected=None):
         # Share immutable PDF bytes and native glyph cache, never accept frozen paths from JS.
         doc = copy.copy(self.doc)
         doc._fills, doc.calibrations, doc.suggested_origins = {}, {}, {}
@@ -245,7 +245,7 @@ class Session:
         if len(pages) != doc.page_count or len(state["anchors"]) != doc.page_count:
             raise PaperInkError("底稿页数已变化")
         for p, blocks in enumerate(pages, 1):
-            if single and p != state["page"]:
+            if (single and p != state["page"]) or (selected is not None and p not in selected):
                 continue
             items, drawings = [], []
             for block in blocks:
@@ -289,6 +289,72 @@ class Session:
                 pdf = dest.with_suffix(".source.pdf")
         doc.save_project(dest, pdf, current_page=p)
         return dest.name
+
+    def export_pages(self, op, state):
+        numbers = state["numbers"]
+        if (not isinstance(numbers, list) or not numbers or
+                any(type(n) is not int or not 1 <= n <= self.doc.page_count for n in numbers)
+                or numbers != sorted(set(numbers))):
+            raise PaperInkError("请选择有效页码")
+        doc = self.snapshot(state, selected=set(numbers))
+        files, reports, jobs = {}, [], {}
+        machine = op in ("batchReview", "batchGcode")
+        if op == "mergedPdf":
+            files["PenLocus.pdf"] = composite_pdf_bytes(doc, numbers)
+        else:
+            for n in numbers:
+                try:
+                    if not machine:
+                        files[f"PenLocus-{n}.pdf"] = (ink_pdf_bytes(doc, n, allow_empty=True) if op == "inkPages"
+                                                      else composite_pdf_bytes(doc, [n]))
+                        continue
+                    if n in doc.suggested_origins or not doc.calibration(n).is_valid:
+                        raise PaperInkError("请重新核对本页原点")
+                    job = build_grbl_job(doc, n, **doc.export_job_options())
+                    result = compare_grbl_job(job, replay_grbl(job["gcode"]))
+                    data = job["gcode"].encode("ascii")
+                    if not result["passed"] or hashlib.sha256(data).hexdigest() != job["sha256"]:
+                        raise PaperInkError("虚拟回放与计划笔迹不一致，已阻止导出")
+                    name = f"PenLocus-{n}.gcode"
+                    jobs[name] = job
+                    files[name] = data
+                    reports.append(dict(page=n, strokes=job["strokes"], points=job["pen_down_points"],
+                                        dots=job["single_point_count"], feed=job["feed_mm_min"],
+                                        end=result["final_mm"]))
+                except PaperInkError as exc:
+                    raise PaperInkError(f"第 {n} 页 · {exc}") from exc
+        if machine:
+            signature = (digest_obj(state), tuple(digest_bytes(data) for data in files.values()))
+            if op == "batchReview":
+                self.review = signature
+                return reports
+            if signature != self.review:
+                raise PaperInkError("内容或参数已改变，请重新校对")
+        if len(files) == 1:
+            target = self.pick("gcode" if machine else "pdf", next(iter(files)))
+            if not target:
+                return None
+            paths = [target]
+        else:
+            folder = self.pick("folder")
+            if not folder:
+                return None
+            paths = [folder / name for name in files]
+        for path in paths:
+            if path.exists() or path.is_symlink() or path.resolve() == doc.pdf_path:
+                raise PaperInkError(f"{path.name} 已存在，请更换保存位置")
+        for index, (path, name) in enumerate(zip(paths, files)):
+            try:
+                if machine:
+                    write_grbl_job(jobs[name], path)
+                else:
+                    with path.open("xb") as handle:
+                        handle.write(files[name])
+            except OSError as exc:
+                raise PaperInkError(f"已保存 {index} 个文件，写入失败，请检查 {path.name}") from exc
+        if machine:
+            self.review = None
+        return paths[0].name if len(paths) == 1 else f"{len(paths)} 个文件"
 
     def execute(self, op, state):
         if op in ("blank", "open", "import"):
@@ -343,6 +409,8 @@ class Session:
                 data = doc._layout(item, lines=lines)
                 result.append(dict(lines=lines, **ink_data(data)))
             return result
+        if op in ("batchReview", "batchGcode", "mergedPdf", "inkPages", "fullPages"):
+            return self.export_pages(op, state)
         doc = self.snapshot(state, single=op != "save")
         if op == "pathPreview":
             # Use the writer's stroke order in page coordinates, even before calibration.
@@ -392,6 +460,9 @@ def choose(window, extension, filename=None):
 
     def show_dialog():
         nonlocal result
+        if extension == "folder":
+            result = window.create_file_dialog(FileDialog.FOLDER)
+            return
         result = window.create_file_dialog(kind, save_filename=filename or "",
                                            file_types=(filters,))
 
@@ -400,6 +471,10 @@ def choose(window, extension, filename=None):
     if not result:
         return None
     path = Path(result[0] if isinstance(result, (tuple, list)) else result)
+    if extension == "folder":
+        if path.is_dir() and not path.is_symlink():
+            return path.resolve()
+        raise PaperInkError("请选择有效文件夹")
     if not path.suffix and filename:
         path = path.with_suffix("." + extension)
     allowed = (".plx", ".paperink") if legacy else ("." + extension,)

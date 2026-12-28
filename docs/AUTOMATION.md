@@ -67,7 +67,7 @@ python skills/penlocus/scripts/detect_penlocus.py
 | render_preview、validate_layout | 查看叠加图、检查每个区域的缺字和溢出 |
 | set_origin | 将建议原点写入新工程，保留人工确认环节 |
 | set_export_options | 保存弓形书写、落笔 Z、回程或单点停留设置 |
-| export_ink_pdf、export_gcode | 输出单页墨迹或经用户核对的单页指令 |
+| export_ink_pdf、export_gcode | 输出单页笔迹或经用户核对的单页指令 |
 
 - 文件均为工作目录内的普通文件名，禁止嵌套路径和覆盖。每次显式指定输入工程，修改时传新的 output，下一次用新文件名。正文变化会清除该块局部格式。工作目录只放本次允许 Agent 读取的底稿、工程和待导入字体。客户端可能把文件内容和预览发给模型，请自行核对其数据政策。
 - 工具名和参数用下划线，CLI 对应连字符。CLI 中必填的工程或底稿紧跟子命令，其余参数使用选项。页码从 1 开始，open_project 和 save_project 默认使用工程记忆页，其余分页工具默认第 1 页。表格位置单位为 mm，从页面左上角量起。图像换算示例见 Skill。
@@ -88,7 +88,7 @@ python skills/penlocus/scripts/detect_penlocus.py
 
 MCP 的 `add_drawing` 使用同名下划线参数。虚线周期 `dash_pitch` 为 2.5–20 mm。矩形、三角形、椭圆可加填充，间距 `hatch_pitch` 为 1–15 mm，角度 `hatch_angle` 为 0–180°。先用 `list_drawings` 查 ID，再用 `transform_drawings` 的 `hatch`、`clear_hatch`、`hatch_dash` 添加填充、移除填充或同时开启填充与虚线。用 `pattern` 微调已开启的效果。
 
-`render_preview` 的 `view` 默认 `overlay` 显示底稿与墨迹，`ink` 只看墨迹，`route` 以浅色显示空移、深色显示落笔。已确认原点才画起始连线，回程还需工程开启回到起点。预览不检查机器行程。
+`render_preview` 的 `view` 默认 `overlay` 显示底稿与笔迹，`ink` 只看笔迹，`route` 以浅色显示空移、深色显示落笔。已确认原点才画起始连线，回程还需工程开启回到起点。预览不检查机器行程。
 
 ## 1.2.0 新功能
 

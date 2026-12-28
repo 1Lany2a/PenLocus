@@ -262,7 +262,7 @@ class PaperInkApp(CanvasViewMixin):
         self.mode_seg.pack(side="right", padx=(0, 18))
         self.btn_edit_mode = tk.Button(self.mode_seg, text="编辑新增层", font=(UI, 9), command=lambda: self.set_mode(False), relief="flat", bd=0, padx=13, pady=5, cursor="hand2")
         self.btn_edit_mode.pack(side="left", padx=(2, 3), pady=2)
-        self.btn_preview_mode = tk.Button(self.mode_seg, text="预览新增墨迹", font=(UI, 9), command=lambda: self.set_mode(True), relief="flat", bd=0, padx=13, pady=5, cursor="hand2")
+        self.btn_preview_mode = tk.Button(self.mode_seg, text="预览新增笔迹", font=(UI, 9), command=lambda: self.set_mode(True), relief="flat", bd=0, padx=13, pady=5, cursor="hand2")
         self.btn_preview_mode.pack(side="left", padx=(3, 2), pady=2)
         self.btn_calibration = tk.Button(self.mode_seg, text="标定原点", font=(UI, 9), command=self.open_calibration, relief="flat", bd=0, padx=13, pady=5, cursor="hand2")
         self.btn_calibration.pack(side="left", padx=(3, 2), pady=2)
@@ -316,7 +316,7 @@ class PaperInkApp(CanvasViewMixin):
         self._button(frame, "取消选点", lambda: self.clear_selection(), quiet=True).pack(fill="x", pady=(1, 6))
         info = "第二步  放好纸，手动把真实笔尖停在这个印刷点上。\n第三步  勾选确认并保存；那就是笔迹的 (0,0)。"
         tk.Label(frame, text=info, bg=PALETTE["soft"], fg=PALETTE["ink"], font=(UI, 9), justify="left", padx=10, pady=8).pack(fill="x", pady=(3, 0))
-        tk.Label(frame, text="屏幕上十字只表示所选位置，不是墨迹。程序不读取也不驱动笔。", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 8), anchor="w", wraplength=306, justify="left").pack(fill="x", pady=(6, 0))
+        tk.Label(frame, text="屏幕上十字只表示所选位置，不是笔迹。程序不读取也不驱动笔。", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 8), anchor="w", wraplength=306, justify="left").pack(fill="x", pady=(6, 0))
 
     def _build_editor(self):
         frame = tk.Frame(self.dock_body, bg=PALETTE["panel"])
@@ -398,10 +398,10 @@ class PaperInkApp(CanvasViewMixin):
         footer = tk.Frame(dock, bg=PALETTE["panel"])
         footer.grid(row=2, column=0, sticky="ew", padx=18, pady=(3, 5))
         tk.Frame(footer, bg=PALETTE["line"], height=1).pack(fill="x", pady=(0, 4))
-        self.preview_button = self._button(footer, "预览整页新增墨迹 →", lambda: self.open_preview(False), primary=True)
+        self.preview_button = self._button(footer, "预览整页新增笔迹 →", lambda: self.open_preview(False), primary=True)
         self.preview_button.pack(fill="x")
-        self._button(footer, "导出此页墨迹预览 PDF", lambda: self.export_preview()).pack(fill="x", pady=(3, 0))
-        self.coordinate_button = self._button(footer, "预览墨迹并生成 G-code（不上机）", lambda: self.invoke_codegen())
+        self._button(footer, "导出此页笔迹预览 PDF", lambda: self.export_preview()).pack(fill="x", pady=(3, 0))
+        self.coordinate_button = self._button(footer, "预览笔迹并生成 G-code（不上机）", lambda: self.invoke_codegen())
         self.coordinate_button.pack(fill="x", pady=(3, 0))
         self.execution_note = tk.Label(footer, text="", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 8), anchor="w")
         job_row = tk.Frame(footer, bg=PALETTE["panel"])
@@ -558,7 +558,7 @@ class PaperInkApp(CanvasViewMixin):
             self._sync_export_options()
             if doc.catalog is self._preferred_catalog:
                 recorded = json.loads(project_path.read_text(encoding="utf-8")).get("catalog_sha256")
-                asset_note = " · 原墨迹已保留，新字库已可选" if recorded != doc.catalog.source_sha256 else ""
+                asset_note = " · 原笔迹已保留，新字库已可选" if recorded != doc.catalog.source_sha256 else ""
             else:
                 asset_note = " · 沿用该工程保存时的样本字库"
             self.set_status("已打开「%s」· 共 %d 页 · 回到第 %d 页%s" % (project_path.name, doc.page_count, self.page, asset_note))
@@ -677,7 +677,7 @@ class PaperInkApp(CanvasViewMixin):
         self.return_var.set(opts["return_to_start"])
         if not quiet:
             dot_note = "；单点停留打点 %d ms" % opts["dot_dwell_ms"] if opts.get("dot_dwell_ms") is not None else "；未启用单点停留打点"
-            self.set_status("已设置出码：抬笔 Z0、落笔 Z%s mm，写后%s%s。不改墨迹或已有文件；重新生成并导出后生效，实机以试写为准。" % (_number(opts["pen_down_mm"]), "抬笔返回纸面起点" if opts["return_to_start"] else "停在末笔位置", dot_note))
+            self.set_status("已设置出码：抬笔 Z0、落笔 Z%s mm，写后%s%s。不改笔迹或已有文件；重新生成并导出后生效，实机以试写为准。" % (_number(opts["pen_down_mm"]), "抬笔返回纸面起点" if opts["return_to_start"] else "停在末笔位置", dot_note))
         return True
 
     # ── Navigation and modes ─────────────────────────────────────────
@@ -848,7 +848,7 @@ class PaperInkApp(CanvasViewMixin):
         elif any(i.layout_state != "valid" for i in items if i.text.strip()):
             s.configure(text="预览未完整：重新排版或切回编辑查看原因", bg=PALETTE["errorbg"], fg=PALETTE["error"])
         else:
-            s.configure(text="新增墨迹预览  ·  白底即独立填写层", bg=PALETTE["okbg"], fg=PALETTE["ok"])
+            s.configure(text="新增笔迹预览  ·  白底即独立填写层", bg=PALETTE["okbg"], fg=PALETTE["ok"])
         for w in self.page_blocks.winfo_children():
             w.destroy()
         self.page_summary.configure(text="本页填写块  %d 个" % len(items))
@@ -911,7 +911,7 @@ class PaperInkApp(CanvasViewMixin):
             return
         plan, ready = self._flow_state()
         if ready:
-            self.stage_info.configure(text="第 %d 页 · 墨迹和原点已核对 · 下一步生成 G-code →" % self.page)
+            self.stage_info.configure(text="第 %d 页 · 笔迹和原点已核对 · 下一步生成 G-code →" % self.page)
             self.execution_note.configure(text="已对位。出码只保存文件；不连接 COM 口，不发送运动。", fg=PALETTE["muted"])
         elif plan and plan["status"] == "review_only" and len(plan["pen_down_strokes"]) > 0:
             count = sum(1 for stroke in plan["pen_down_strokes"] if len(stroke["work_points_mm"]) == 1)
@@ -1052,7 +1052,7 @@ class PaperInkApp(CanvasViewMixin):
         placed = len(item.layout.get("placements", [])) if item.layout else 0
         missing = item.layout.get("missing", []) if item.layout else []
         if not item.text.strip():
-            msg, bg, fg = "尚未输入文字。预览仅显示有效的新增墨迹。", PALETTE["soft"], PALETTE["muted"]
+            msg, bg, fg = "尚未输入文字。预览仅显示有效的新增笔迹。", PALETTE["soft"], PALETTE["muted"]
         elif item.layout_state == "valid":
             msg, bg, fg = "● 版面可预览  ·  已定位 %d 个字" % placed, PALETTE["okbg"], PALETTE["ok"]
         elif item.layout_state == "missing":
@@ -1373,20 +1373,20 @@ class PaperInkApp(CanvasViewMixin):
             reasons = []
             for item in bad:
                 reasons.append("%s：%s" % (item.id, "缺字 " + " ".join(item.layout.get("missing", [])) if item.layout_state == "missing" else "超出填写区或纸张"))
-            self.error("还不能预览新增墨迹", PaperInkError("\n".join(reasons) + "\n\n请切回编辑新增层修改对应填写块。"))
+            self.error("还不能预览新增笔迹", PaperInkError("\n".join(reasons) + "\n\n请切回编辑新增层修改对应填写块。"))
             return
         self.set_mode(True)
-        self.set_status("正在查看第 %d 页的新增墨迹。只含新增层笔画，不是原稿；仅供预览，不上机。" % self.page)
+        self.set_status("正在查看第 %d 页的新增笔迹。只含新增层笔画，不是原稿；仅供预览，不上机。" % self.page)
 
     def export_preview(self):
         if not self.doc:
             return
-        path = filedialog.asksaveasfilename(parent=self.root, title="导出新增墨迹预览 PDF（全新文件）", initialdir=str(self.doc.pdf_path.parent), initialfile="第%d页_新增墨迹预览.pdf" % self.page, defaultextension=".pdf", filetypes=[("PDF 预览", "*.pdf")])
+        path = filedialog.asksaveasfilename(parent=self.root, title="导出新增笔迹预览 PDF（全新文件）", initialdir=str(self.doc.pdf_path.parent), initialfile="第%d页_新增笔迹预览.pdf" % self.page, defaultextension=".pdf", filetypes=[("PDF 预览", "*.pdf")])
         if not path:
             return
         try:
             dest = export_ink_pdf(self.doc, self.page, path)
-            self.set_status("已导出纯新增墨迹预览：%s。没有写入原稿或打印。" % Path(dest).name)
+            self.set_status("已导出纯新增笔迹预览：%s。没有写入原稿或打印。" % Path(dest).name)
         except Exception as exc:
             self.error("预览 PDF 未导出", exc)
 
@@ -1555,7 +1555,7 @@ class PaperInkApp(CanvasViewMixin):
             self.refresh_source()
             self.last_review_error = ""
             dot_note = "；单点停留打点 %d ms" % dwell if dwell is not None else "；未启用单点停留打点"
-            self.set_status("已设置出码：抬笔 Z0、落笔 Z%s mm，写后%s%s。只改出纸指令，不改墨迹；已重新生成校对，请导出新文件。" % (_number(down), "抬笔返回纸面起点" if returned else "停在末笔位置", dot_note))
+            self.set_status("已设置出码：抬笔 Z0、落笔 Z%s mm，写后%s%s。只改出纸指令，不改笔迹；已重新生成校对，请导出新文件。" % (_number(down), "抬笔返回纸面起点" if returned else "停在末笔位置", dot_note))
             self._close_paths_dialog()
             self.show_paths_dialog()
         def regeneration_requested(event=None):
@@ -1591,16 +1591,16 @@ class PaperInkApp(CanvasViewMixin):
             note = "请先在只读 PDF 上选参照点，把真实笔尖停在那里并勾选确认；无需填工作坐标或轴方向。"
         tk.Label(holder, text=anchor + "\n" + note, bg="#e0efea", fg=PALETTE["ink"], font=(UI, 9), justify="left", anchor="w", padx=10, pady=8, wraplength=580).pack(fill="x")
         if job is not None:
-            tk.Label(holder, text="手写形态已经冻结：本文件使用页面所见的新增墨迹。每次改正文、排版、随机参数或改种子，原笔迹会按新快照重算；仅改换纸张原点则只平移输出。", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 9), justify="left", anchor="w", wraplength=580).pack(fill="x", pady=(5, 0))
+            tk.Label(holder, text="手写形态已经冻结：本文件使用页面所见的新增笔迹。每次改正文、排版、随机参数或改种子，原笔迹会按新快照重算；仅改换纸张原点则只平移输出。", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 9), justify="left", anchor="w", wraplength=580).pack(fill="x", pady=(5, 0))
         if not cal.is_valid:
             status, fg = "还不能出码。\n" + "\n".join("· " + x for x in plan["blockers"]), PALETTE["error"]
             body = plan["frames"]["page"] + "\n旧版登记不会自动当作已对位。"
         elif job is None and dot_issue:
             status, fg = "本页有 %d 条单点笔画，尚未启用打点方式，未生成文件。" % dot_strokes, PALETTE["hint"]
-            body = "默认没有 G-code、没有可导出文件，也没有发送任何运动。\n在下方主动勾选「单点停留打点（G4）」并确认毫秒（默认显示 50 ms，需回车或移开焦点），原墨迹不变，只重新核对。\n不想停留打点：关闭本窗，换不含单点笔画的字或另一款字体。"
+            body = "默认没有 G-code、没有可导出文件，也没有发送任何运动。\n在下方主动勾选「单点停留打点（G4）」并确认毫秒（默认显示 50 ms，需回车或移开焦点），原笔迹不变，只重新核对。\n不想停留打点：关闭本窗，换不含单点笔画的字或另一款字体。"
         elif job is None:
             status, fg = "不能生成指令：" + str(getattr(self, "last_error", "请检查行程及参数")) + "\n可在下面修改落笔 Z、单点停留打点或取消回程，再重新生成核对。", PALETTE["error"]
-            body = "页面与原点已经有效；这不是确认了对位或机械参数。请在下方调整出码参数；原墨迹、记录和已导出文件不会自动改变。"
+            body = "页面与原点已经有效；这不是确认了对位或机械参数。请在下方调整出码参数；原笔迹、记录和已导出文件不会自动改变。"
         else:
             status, fg = "已生成可以交给 GRBL 发送软件的 G-code 文件（尚未发送）。", PALETTE["ok"]
             sample = "\n".join(job["gcode"].splitlines()[:8])
@@ -1621,7 +1621,7 @@ class PaperInkApp(CanvasViewMixin):
                 self.last_replay = None
                 ns = "未通过"
                 check_text = "虚拟回放未通过：%s；不要发送该文件。" % exc
-            body = "G90 绝对 Z  ·  G91 相对 XY  ·  Z0 抬笔 / Z%s 落笔 / F%s mm/min\n本页 %d 条墨迹笔画 / %d 个落笔点 / %d 行指令，不包含原稿印刷字。\n" % (_number(job["pen_down_mm"]), job["feed_mm_min"], job["strokes"], job["pen_down_points"], job["command_lines"])
+            body = "G90 绝对 Z  ·  G91 相对 XY  ·  Z0 抬笔 / Z%s 落笔 / F%s mm/min\n本页 %d 个落笔笔画 / %d 个落笔点 / %d 行指令，不包含原稿印刷字。\n" % (_number(job["pen_down_mm"]), job["feed_mm_min"], job["strokes"], job["pen_down_points"], job["command_lines"])
             if dot_strokes:
                 body += "单点打点：%s。停留是纸面动作时间，未实测墨点清晰度；普通笔画没有停留。\n" % ("%d 处均落笔 G4 P%s（秒）" % (job["single_point_dwell_count"], format(Decimal(job["dot_dwell_ms"]) / 1000, "f")) if job["dot_dwell_ms"] is not None else "未启用，不出码")
             body += "未实测可达范围：先保持抬笔，用小样核对右、下方向及行程，再落墨。\n不执行归零或坐标偏置改写。各笔结束时抬笔；%s\n文件尾：\n%s" % ("最后一笔抬到 Z0 后再返回纸面起点。" if job["returns_to_start"] else "写完保持在末笔位置。", "\n".join(job["gcode"].splitlines()[-7:]))
@@ -1632,7 +1632,7 @@ class PaperInkApp(CanvasViewMixin):
             self.replay_status_label.pack(fill="x", pady=(0, 5))
         tk.Label(holder, text=body, bg="#f0ede4", fg=PALETTE["ink"], font=(UI, 10), justify="left", anchor="w", wraplength=555, padx=11, pady=10).pack(fill="x", pady=(1, 5))
         if job is not None:
-            tk.Label(holder, text="手写形态已经冻结：本文件使用页面所见的新增墨迹。改正文、排版、随机参数或种子会重算笔迹；仅改纸张原点则只平移输出。", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 9), justify="left", anchor="w", wraplength=580).pack(fill="x", pady=(5, 0))
+            tk.Label(holder, text="手写形态已经冻结：本文件使用页面所见的新增笔迹。改正文、排版、随机参数或种子会重算笔迹；仅改纸张原点则只平移输出。", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 9), justify="left", anchor="w", wraplength=580).pack(fill="x", pady=(5, 0))
         tk.Label(holder, text="发送软件须支持 GRBL 行指令与应答；当前域笔PenLocus不负责串口流控、进度、暂停、报警或断电恢复。打印旋转/缩放和笔轴偏置不会自动纠正。", bg=PALETTE["panel"], fg=PALETTE["muted"], font=(UI, 9), justify="left", anchor="w", wraplength=570).pack(fill="x", pady=(1, 5))
         def save_plan():
             if self.last_review_error or self.coordinate_export_button.cget("state") == "disabled":

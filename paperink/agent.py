@@ -64,7 +64,7 @@ TOOLS = {
     "format_selection": ("设置局部字体、字号或字间距，按字符从 0 计数，含起点不含终点",
                          "project output block_id start end", "font_key font_size_mm letter_spacing_mm"),
     "delete_block": ("在新工程中移除指定书写区", "project output block_id", ""),
-    "render_preview": ("预览叠加效果、纯墨迹或抬落笔路径", "project", "page dpi output view"),
+    "render_preview": ("预览叠加效果、纯笔迹或抬落笔路径", "project", "page dpi output view"),
     "validate_layout": ("逐块检查本页缺字、溢出及空内容", "project", "page"),
     "set_origin": ("在新工程中建议本页原点，待用户核对", "project output x_mm y_mm", "page"),
     "export_ink_pdf": ("仅导出通过校验的本页新增笔迹 PDF", "project output", "page"),
@@ -90,7 +90,7 @@ FIELDS = {
     "effect": dict(type="string", enum=["left", "right", "flip_x", "flip_y", "dash", "solid", "hatch",
                                   "clear_hatch", "hatch_dash", "pattern"],
                    description="旋转、翻转、虚实线、填充、取消填充、虚线填充、调整已有参数"),
-    "view": dict(type="string", enum=["overlay", "ink", "route"], description="叠加、纯墨迹、书写路径"),
+    "view": dict(type="string", enum=["overlay", "ink", "route"], description="叠加、纯笔迹、书写路径"),
     "dashed": dict(type="boolean", description="虚线每周期 60% 落笔，40% 抬笔"),
     "hatch": dict(type="boolean", description="为矩形、三角形、椭圆添加平行填充线"),
     "dash_pitch": dict(type="number", minimum=2.5, maximum=20, description="虚线周期 mm，默认 5"),
@@ -192,7 +192,7 @@ def change_size(doc, page, size):
         raise PaperInkError("新纸张放不下本页的书写区")
     if any(b["x"]+b["w"] > size[0]+.00051 or b["y"]+b["h"] > size[1]+.00051
            for b in doc.drawings.get(page, [])):
-        raise PaperInkError("新纸张放不下本页的绘制笔迹")
+        raise PaperInkError("新纸张放不下本页的绘迹")
     if doc.page_sizes_mm[page-1] != size:
         doc.page_sizes_mm[page-1] = size
         doc.calibrations.pop(page, None)

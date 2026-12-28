@@ -1,9 +1,9 @@
 # 域笔PenLocus contributors | AGPL-3.0-only
 # See NOTICE for the attribution requirement under section 7(b).
-"""Export a NEW auxiliary preview PDF containing only the added ink.
+"""Build ink-only PDFs and optional composites.
 
-The source PDF is never opened by this function; the writer starts a brand
-new document so the original printed material cannot end up in the output.
+Ink-only output always starts with a blank page. Only composite output
+reads the original PDF from the document snapshot.
 """
 
 from __future__ import annotations
@@ -19,13 +19,13 @@ from .core import Document, PaperInkError
 MM = 72 / 25.4
 
 
-def ink_pdf_bytes(doc: Document, page_number: int) -> bytes:
+def ink_pdf_bytes(doc: Document, page_number: int, *, allow_empty=False) -> bytes:
     doc._check_page(page_number)
     paths = doc.preview_paths(page_number)
     invalid = [i for i in doc.fills(page_number) if i.text.strip() and i.layout_state != "valid"]
     if invalid:
         raise PaperInkError("有未通过排版校验的填写块，不导出预览：" + "、".join(i.id for i in invalid))
-    if not paths:
+    if not paths and not allow_empty:
         raise PaperInkError("本页没有可预览的新增笔迹")
     width_mm, height_mm = doc.page_sizes_mm[page_number - 1]
     with pymupdf.open() as out:
@@ -38,6 +38,20 @@ def ink_pdf_bytes(doc: Document, page_number: int) -> bytes:
                 page.draw_circle(points[0], radius=0.135 * MM, color=None, fill=(0.06, 0.12, 0.16))
             else:
                 page.draw_polyline(points, color=(0.06, 0.12, 0.16), width=0.43 * MM, lineCap=1, lineJoin=1, overlay=True)
+        return out.tobytes(garbage=4, deflate=True)
+
+
+def composite_pdf_bytes(doc, numbers):
+    with pymupdf.open(stream=doc._source_bytes, filetype="pdf") as source, pymupdf.open() as out:
+        for number in numbers:
+            width, height = doc.page_sizes_mm[number - 1]
+            page = out.new_page(width=width * MM, height=height * MM)
+            if source[number - 1].get_contents():
+                page.show_pdf_page(page.rect, source, number - 1, keep_proportion=False)
+            data = ink_pdf_bytes(doc, number, allow_empty=True)
+            with pymupdf.open(stream=data, filetype="pdf") as ink:
+                if ink[0].get_contents():
+                    page.show_pdf_page(page.rect, ink)
         return out.tobytes(garbage=4, deflate=True)
 
 

@@ -16,6 +16,57 @@ from paperink.replay import replay_grbl
 
 
 class DesktopTests(TestCase):
+    def test_export_selection(self):
+        with pymupdf.open() as source:
+            for width in (400, 420, 450):
+                source.new_page(width=width, height=600).insert_text((25, 25), str(width))
+            source.save(self.root / "input.pdf")
+        self.session.pick = lambda ext, name=None: self.root / "input.pdf"
+        state = self.session.execute("import", {})
+        state.update(page=2, numbers=[1, 3])
+        for n in state["numbers"]:
+            state["pages"][n-1].append(dict(self.block, id=n, w=100))
+            state["anchors"][n-1] = dict(x=10, y=12)
+        self.session.pick = lambda ext, name=None: self.root / name if name else self.root
+        run = lambda op: self.session.execute(op, state)
+        with pymupdf.open(self.root / run("mergedPdf")) as result:
+            self.assertEqual([p.get_text().strip() for p in result], ["400", "450"])
+            self.assertTrue(all(p.get_drawings() for p in result))
+        run("inkPages")
+        with pymupdf.open(self.root / "PenLocus-1.pdf") as ink:
+            self.assertFalse(ink[0].get_text())
+        with self.assertRaises(core.PaperInkError):
+            run("fullPages")
+        self.assertFalse((self.root / "PenLocus-2.pdf").exists())
+        state["anchors"][0]["suggested"] = True
+        with self.assertRaises(core.PaperInkError):
+            run("batchReview")
+        del state["anchors"][0]["suggested"]
+        self.assertEqual([r["page"] for r in run("batchReview")], [1, 3])
+        state["numbers"] = [3]
+        with self.assertRaises(core.PaperInkError):
+            run("batchGcode")
+        state["numbers"] = [1, 3]
+        run("batchGcode")
+        self.assertEqual(len(list(self.root.glob("*.gcode"))), 2)
+
+    def test_vertical_shift(self):
+        self.block.update(random=True)
+        doc = self.session.snapshot(self.state)
+        before = doc._layout(doc.fills(1)[0])
+        self.block["simulation"] = {"vertical": 80}
+        doc = self.session.snapshot(self.state)
+        after = doc._layout(doc.fills(1)[0])
+        offsets = []
+        for a, b in zip(before["placements"], after["placements"]):
+            delta = {round(q[1] - p[1], 4) for s, t in zip(a["strokes_mm"], b["strokes_mm"])
+                     for p, q in zip(s, t)}
+            self.assertEqual(len(delta), 1)
+            offsets.append(delta.pop())
+        self.assertGreater(len(set(offsets)), 1)
+        self.call("save")
+        self.assertEqual(self.call("open")["pages"][0][0]["simulation"]["vertical"], 80)
+
     def test_native_filters(self):
         from types import SimpleNamespace
         import sys
