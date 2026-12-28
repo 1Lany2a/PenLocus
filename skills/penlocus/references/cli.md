@@ -38,4 +38,28 @@ $key = $face.result.font_key
 & $cli --workspace $job set-export-options locked.plx --serpentine --output final.plx
 ```
 
+折线和局部擦除示例
+
+```powershell
+& $cli --workspace $job list-fonts --query 楷
+& $cli --workspace $job add-drawing blank.plx --kind polyline --points-mm '[[20,30],[80,30],[80,70]]' --output poly.plx
+& $cli --workspace $job erase-drawings poly.plx --points-mm '[[50,30]]' --radius-mm 2 --output cut.plx
+```
+
 多个 ID 用空格分开。解锁用 --no-locked，关闭弓形书写用 --no-serpentine。手写参数见[定位与排版](typography.md)，例如 --variation-seed 42、--random-correction、--correction-rate 5。未获授权不要导入字体、解锁、改设备设置或出码。
+
+## 图形与绘迹
+
+`--points-mm` 是一个 JSON 参数，`--drawing-ids` 后面跟一个或多个用空格分隔的整数。以下示例在已有的 blank.plx 上画一根箭头，再复制并旋转副本。
+
+```powershell
+$arrow = & $cli --workspace $job add-drawing blank.plx --kind arrow --points-mm '[[35,60],[75,80]]' --output arrow.plx | ConvertFrom-Json
+if (-not $arrow.ok) { throw $arrow.error }
+$copy = & $cli --workspace $job copy-drawings arrow.plx --drawing-ids $arrow.result.drawing_ids[0] --dx-mm 0 --dy-mm 45 --output pair.plx | ConvertFrom-Json
+if (-not $copy.ok) { throw $copy.error }
+& $cli --workspace $job transform-drawings pair.plx --drawing-ids $copy.result.drawing_ids[0] --effect right --output rotated.plx
+& $cli --workspace $job list-drawings rotated.plx
+& $cli --workspace $job render-preview rotated.plx --output drawing-check.png
+```
+
+导入用户指定的指令文件时用 `import-gcode blank.plx --gcode-file sketch.gcode --output imported.plx`。指定文件零点时同时传 `--origin-x-mm` 和 `--origin-y-mm`。

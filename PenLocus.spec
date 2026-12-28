@@ -3,7 +3,7 @@ from pathlib import Path
 
 root = Path(SPECPATH)
 icons = ("penlocus-black.ico", "penlocus-white.ico")
-files = ("components.css", "editor.css", "components.js", "editor.js", "desktop.js",
+files = ("components.css", "editor.css", "components.js", "editor.js", "drawing.js", "workspace.js", "desktop.js",
          "tips.js", "index.html", "pen-logo-light.svg", "pen-logo-dark.svg", *icons)
 assets = [(str(root / "paperink/ui" / f), "paperink/ui") for f in files]
 assets.append((str(root / "assets/graphics.txt"), "assets"))

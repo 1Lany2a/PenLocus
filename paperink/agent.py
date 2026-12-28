@@ -13,6 +13,8 @@ from PIL import Image, ImageDraw
 from .core import (FONTS_DEFAULT, Document, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    preferred_font_asset)
 from .desktop import Session, theme_path
+from .drawing import (MAX_ITEMS, MAX_POINTS, checked_drawings, drawing_item, erase_drawings,
+                      read_strokes, transform_drawings)
 from .font_library import EXTENSIONS, FontLibrary, sample_strokes
 from .machine import build_grbl_job
 from .preview import ink_pdf_bytes
@@ -37,14 +39,24 @@ TOOLS = {
     "set_paper_size": ("设置本页实际纸型或宽高，保持书写区毫米位置，尺寸改变会清除本页原点",
                        "project output", "page " + SIZE),
     "create_project": ("从 PDF 创建新 PLX，保留同目录底稿", "pdf output", ""),
-    "open_project": ("校验工程并查看当前页书写区，不切换全局状态", "project", "page"),
+    "open_project": ("校验工程并查看当前页书写区和绘迹，不切换全局状态", "project", "page"),
     "save_project": ("将工程另存为新 PLX", "project output", ""),
     "get_document_info": ("查看页面毫米尺寸、原点和出码参数", "project", ""),
     "render_page": ("查看原始 PDF 页面 PNG，左上角为零点", "project", "page dpi output"),
     "import_font": ("将工作目录内指定字体持久导入本机域笔字体库，返回字体键", "font_file", ""),
     "render_font": ("预览字体实际笔迹 PNG，可提供最多 16 个字符", "font_key", "project text output"),
-    "list_fonts": ("列出字体键及字数，可指定工程", "", "project"),
+    "list_fonts": ("按名称搜索字体并列出字体键及字数，可指定工程", "", "project query"),
     "check_glyphs": ("检查缺字，可指定工程和字体键", "text", "project font_key"),
+    "list_drawings": ("仅列出本页绘迹的数字 ID、形状、毫米位置、锁定及虚线状态", "project", "page"),
+    "erase_drawings": ("沿纸面轨迹擦除本页未锁定绘迹，半径以毫米计，单点可局部擦除", "project output points_mm radius_mm", "page"),
+    "add_drawing": ("添加一道自由笔或形状，使用纸面绝对毫米坐标", "project output kind points_mm", "page dashed"),
+    "import_gcode": ("仅导入毫米制 G0/G1 落笔轨迹，默认按已保存原点放置，无原点则居中。不会执行指令",
+                     "project output gcode_file", "page origin_x_mm origin_y_mm"),
+    "move_drawings": ("按毫米相对移动同页绘迹，正值向右、向下", "project output drawing_ids dx_mm dy_mm", "page"),
+    "copy_drawings": ("复制为新绘迹，默认右移 4、下移 7 毫米，返回副本 ID", "project output drawing_ids", "page dx_mm dy_mm"),
+    "transform_drawings": ("绕共同中心旋转或镜像，或切换虚实线", "project output drawing_ids effect", "page"),
+    "set_drawings_locked": ("按 ID 批量锁定或解锁绘迹，解锁需用户同意", "project output drawing_ids locked", "page"),
+    "delete_drawings": ("在新工程中移除指定绘迹", "project output drawing_ids", "page"),
     "list_blocks": ("列出本页书写区、位置和样式", "project", "page"),
     "add_block": ("创建书写区，坐标和尺寸单位为毫米，另存工程", "project output text " + RECT, "page " + STYLE),
     "update_block": ("按 ID 修改书写区并另存。替换正文会重置局部格式", "project output block_id", "text " + RECT + " " + STYLE),
@@ -68,6 +80,17 @@ FIELDS = {
     "random_strength": dict(type="number", minimum=0, maximum=100, description="随机笔迹总强度，分项参数优先"),
     "preset": dict(type="string", enum=list(PAPER), description="纸型，与自定义宽高二选一"),
     "landscape": dict(type="boolean", description="横向放置，省略时保持输入宽高"),
+    "radius_mm": dict(type="number", minimum=.1, maximum=50),
+    "kind": dict(type="string", enum=["pen", "polyline", "line", "rect", "ellipse", "triangle", "arrow"]),
+    "points_mm": dict(type="array", minItems=1, maxItems=MAX_POINTS,
+                      description="二维坐标数组 [[x,y],...]，自由笔用连续点，直线和箭头用起终点，其他形状用外框对角点",
+                      items=dict(type="array", minItems=2, maxItems=2, items=dict(type="number", minimum=0, maximum=2000))),
+    "drawing_ids": dict(type="array", items=dict(type="integer", minimum=1, maximum=2**53-2),
+                        minItems=1, maxItems=MAX_ITEMS, uniqueItems=True, description="list_drawings 返回的同页整数 ID"),
+    "effect": dict(type="string", enum=["left", "right", "flip_x", "flip_y", "dash", "solid"],
+                   description="左旋或右旋 90 度、左右翻转、上下翻转、改虚线、恢复实线"),
+    "dashed": dict(type="boolean", description="虚线按 3 mm 实线和 2 mm 空隙分段"),
+    "gcode_file": dict(type="string", description="工作目录中的 .gcode、.nc、.tap 或 .ngc 文件名"),
     "block_ids": dict(type="array", items=dict(type="string"), minItems=1, maxItems=150, uniqueItems=True),
     "locked": dict(type="boolean"),
     "start": dict(type="integer", minimum=0, maximum=19999),
@@ -83,6 +106,10 @@ FIELDS = {
     "output": dict(type="string", description="工作目录内未被使用的新文件名，编辑操作返回新工程"),
     "project": dict(type="string", description="工作目录内的 PLX 文件名，每次显式指定"),
 }
+for key in ("dx_mm", "dy_mm"):
+    FIELDS[key] = dict(type="number", minimum=-2000, maximum=2000)
+for key in ("origin_x_mm", "origin_y_mm"):
+    FIELDS[key] = dict(type="number", minimum=-1e7, maximum=1e7, description="文件零点在纸面的位置，须同时提供 X、Y")
 for key in (RECT + " font_size_mm letter_spacing_mm line_height_mm").split():
     FIELDS[key] = dict(type="number", minimum=0)
 
@@ -118,7 +145,16 @@ def validate(name, args):
         if type(value) not in {"integer": (int,), "number": (int, float),
                                "boolean": (bool,), "string": (str,), "array": (list,)}[kind]:
             raise PaperInkError(f"{key} 类型不正确")
-        if kind == "array" and (not 1 <= len(value) <= 150 or not all(
+        if key == "points_mm":
+            if not 1 <= len(value) <= MAX_POINTS or not all(
+                    isinstance(pt, list) and len(pt) == 2 and all(
+                        type(v) in (int, float) and 0 <= v <= 2000 for v in pt) for pt in value):
+                raise PaperInkError("请提供有效的毫米坐标列表")
+        elif key == "drawing_ids":
+            if (not 1 <= len(value) <= MAX_ITEMS or not all(type(v) is int and 1 <= v < 2**53-1 for v in value)
+                    or len(set(value)) != len(value)):
+                raise PaperInkError("请提供不重复的整数绘迹 ID")
+        elif kind == "array" and (not 1 <= len(value) <= 150 or not all(
                 isinstance(v, str) and 1 <= len(v) <= 255 for v in value) or len(set(value)) != len(value)):
             raise PaperInkError("请提供不重复的书写区 ID 列表")
         if kind in ("number", "integer"):
@@ -148,10 +184,131 @@ def change_size(doc, page, size):
     doc._check_page(page)
     if any(b.x_mm+b.width_mm > size[0]+.001 or b.y_mm+b.height_mm > size[1]+.001 for b in doc.fills(page)):
         raise PaperInkError("新纸张放不下本页的书写区")
+    if any(b["x"]+b["w"] > size[0]+.00051 or b["y"]+b["h"] > size[1]+.00051
+           for b in doc.drawings.get(page, [])):
+        raise PaperInkError("新纸张放不下本页的绘制笔迹")
     if doc.page_sizes_mm[page-1] != size:
         doc.page_sizes_mm[page-1] = size
         doc.calibrations.pop(page, None)
         doc.suggested_origins.pop(page, None)
+
+
+def drawing_info(b):
+    return dict(id=b["id"], kind=b["kind"], locked=b["locked"], dashed=b["dashed"],
+                x_mm=b["x"], y_mm=b["y"], width_mm=b["w"], height_mm=b["h"],
+                path_count=len(b["paths"]))
+
+
+def shape_paths(kind, points):
+    if kind == "polyline":
+        vertices = []
+        for point in points:
+            vertex = [round(v, 3) for v in point]
+            if not vertices or vertex != vertices[-1]:
+                vertices.append(vertex)
+        points = vertices
+        if len(points) < 2:
+            raise PaperInkError("折线至少需要两个点")
+        return [points]
+    if kind == "pen":
+        return [points]
+    if len(points) != 2 or points[0] == points[1]:
+        raise PaperInkError("请为形状提供两个不同的坐标点")
+    (x, y), (u, v) = points
+    dx, dy = u-x, v-y
+    if kind == "line":
+        return [points]
+    if kind == "arrow":
+        angle = math.atan2(dy, dx)
+        length = min(5, math.hypot(dx, dy)*.3)
+
+        def wing(t):
+            return [u-length*math.cos(angle+t), v-length*math.sin(angle+t)]
+
+        return [points, [wing(.5), [u, v], wing(-.5)]]
+    if not dx or not dy:
+        raise PaperInkError("形状的宽高须大于零")
+    if kind == "rect":
+        return [[[x, y], [u, y], [u, v], [x, v], [x, y]]]
+    if kind == "triangle":
+        tip = [x+dx/2, y]
+        return [[tip, [u, v], [x, v], tip]]
+    if kind == "ellipse":
+        steps = min(384, max(24, 4*math.ceil(math.pi*math.sqrt(max(abs(dx), abs(dy))/.12)/4)))
+        angles = (i*math.tau/steps for i in range(steps+1))
+        return [[[x+dx*(1+math.cos(t))/2, y+dy*(1+math.sin(t))/2] for t in angles]]
+    raise PaperInkError("未知形状")
+
+
+def place_import(doc, page, args, path):
+    lines = read_strokes(path)
+    w, h = doc.page_sizes_mm[page-1]
+    if ("origin_x_mm" in args) != ("origin_y_mm" in args):
+        raise PaperInkError("请同时提供文件零点 X 和 Y")
+    x, y = map(min, zip(*(pt for line in lines for pt in line)))
+    right, bottom = map(max, zip(*(pt for line in lines for pt in line)))
+    if right-x > w+.00051 or bottom-y > h+.00051:
+        raise PaperInkError("轨迹放不下，请先增大纸张")
+    mark = origin(doc, page)
+    if "origin_x_mm" in args:
+        dx, dy = args["origin_x_mm"], args["origin_y_mm"]
+    elif mark and mark["status"] == "saved":
+        dx, dy = mark["xy_mm"]
+        if x+dx < 0 or y+dy < 0 or right+dx > w or bottom+dy > h:
+            raise PaperInkError("按本页原点放置会超出纸面，请指定文件零点")
+    else:
+        dx, dy = (w-x-right)/2, (h-y-bottom)/2
+    dx, dy = round(dx, 3), round(dy, 3)
+    items = [drawing_item(doc.next_id+i, "gcode", [[[a+dx, b+dy] for a, b in line]])
+             for i, line in enumerate(lines)]
+    return items, [dx, dy]
+
+
+def edit_drawings(doc, page, name, args, import_path=None):
+    size = doc.page_sizes_mm[page-1]
+    existing = doc.drawings.get(page, [])
+    if name == "erase_drawings":
+        after = erase_drawings(existing, size, args["points_mm"], args["radius_mm"])
+        doc.drawings[page] = after
+        updated = {b["id"]: b for b in after}
+        return {"changed_ids": [b["id"] for b in existing if updated.get(b["id"]) != b]}
+    ids = set(args.get("drawing_ids", []))
+    selected = [item for item in existing if item["id"] in ids]
+    if len(selected) != len(ids):
+        raise PaperInkError("本页找不到指定绘迹，请核对页码和绘迹 ID")
+    if name not in ("copy_drawings", "set_drawings_locked") and any(b["locked"] for b in selected):
+        raise PaperInkError("选区含已锁定的绘迹")
+    result = {}
+    if name == "import_gcode":
+        additions, result["file_origin_mm"] = place_import(doc, page, args, import_path)
+    elif name == "add_drawing":
+        kind = args["kind"]
+        lines = shape_paths(kind, args["points_mm"])
+        additions = checked_drawings([drawing_item(doc.next_id, kind, lines)], size, set())
+        if args.get("dashed"):
+            additions = transform_drawings(additions, size, "dash")
+    elif name == "copy_drawings":
+        additions = [dict(b, id=doc.next_id+i, locked=False,
+                          x=b["x"]+args.get("dx_mm", 4), y=b["y"]+args.get("dy_mm", 7))
+                     for i, b in enumerate(selected)]
+    else:
+        additions = []
+        if name == "move_drawings":
+            changed = [dict(b, x=b["x"]+args["dx_mm"], y=b["y"]+args["dy_mm"]) for b in selected]
+        elif name == "transform_drawings":
+            changed = transform_drawings(selected, size, args["effect"])
+        elif name == "set_drawings_locked":
+            changed = [dict(b, locked=args["locked"]) for b in selected]
+        elif name == "delete_drawings":
+            changed = []
+        else:
+            raise PaperInkError("未知绘迹操作")
+        updates = {b["id"]: b for b in changed}
+        existing = [updates.get(b["id"], b) for b in existing if b["id"] not in ids or b["id"] in updates]
+    doc.drawings[page] = checked_drawings(existing+additions, size, set())
+    doc.next_id += len(additions)
+    result["drawing_ids"] = [b["id"] for b in additions or selected]
+    return result
 
 
 def edit_block(doc, block, args):
@@ -220,7 +377,8 @@ def report(doc, page):
     blocks = [dict(id=b.id, state=b.layout_state, missing=(b.layout or {}).get("missing", []),
                    overflow=(b.layout or {}).get("overflow", False)) for b in doc.fills(page)]
     return dict(page=page, blocks=blocks, origin=origin(doc, page),
-                valid=any(b["state"] == "valid" for b in blocks)
+                drawing_count=len(doc.drawings.get(page, [])),
+                valid=(bool(doc.drawings.get(page)) or any(b["state"] == "valid" for b in blocks))
                 and all(b["state"] in ("valid", "unplanned") for b in blocks))
 
 
@@ -349,7 +507,7 @@ class Workspace:
         if name == "list_fonts":
             return dict(fonts=[dict(key=k, name=n, count=catalog.coverage_count(k),
                                     outline=bool(catalog.fonts[k].get("outline")), imported=k in self.library.imported)
-                               for k, n in catalog.font_choices()], skipped=self.library.skipped)
+                               for k, n in catalog.font_choices() if args.get("query", "").strip().casefold() in n.casefold()], skipped=self.library.skipped)
         if name in ("check_glyphs", "render_font"):
             key = args.get("font_key", catalog.font_choices()[0][0])
             if key not in catalog.fonts:
@@ -378,9 +536,12 @@ class Workspace:
         if name == "get_document_info":
             return dict(pdf=doc.pdf_path.name, page_count=doc.page_count, sizes_mm=doc.page_sizes_mm,
                         origins=[origin(doc, i+1) for i in range(doc.page_count)], options=doc.export_job_options())
+        if name == "list_drawings":
+            return dict(page=page, drawings=[drawing_info(b) for b in doc.drawings.get(page, [])])
         if name in ("list_blocks", "open_project"):
             fields = ("id text locked simulation " + RECT + " " + STYLE + " variation_enabled runs paragraphs").split()
             return dict(page=page, page_count=doc.page_count, size_mm=doc.page_sizes_mm[page-1],
+                        **({"drawings": [drawing_info(b) for b in doc.drawings.get(page, [])]} if name == "open_project" else {}),
                         origin=origin(doc, page), blocks=[{k: v for k,v in b.to_dict().items()
                         if k in fields or k.startswith("variation_")} for b in doc.fills(page)])
         if name == "validate_layout":
@@ -416,6 +577,9 @@ class Workspace:
                 if changes.get("dot_dwell_ms") == 0:
                     changes["dot_dwell_ms"] = None
                 result["options"] = doc.set_export_options(**changes)
+            elif name in ("add_drawing", "import_gcode", "erase_drawings") or "drawing_ids" in args:
+                source = self.file(args["gcode_file"], (".gcode", ".nc", ".tap", ".ngc")) if name == "import_gcode" else None
+                result.update(edit_drawings(doc, page, name, args, source))
             elif name == "set_blocks_locked":
                 blocks = [doc.get_fill(k) for k in args["block_ids"]]
                 page = blocks[0].page_number

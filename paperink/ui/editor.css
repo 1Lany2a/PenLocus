@@ -120,7 +120,9 @@ html,body {height:100%;margin:0;overflow:hidden}
  #desk .top .secondary{display:none}
 }
 @media(max-width:940px){
- #desk .rail{position:fixed;left:9px;top:70px;bottom:9px;z-index:5;width:156px}
+ #desk .rail{--panel-width:108px}
+ #desk .rail .pv-heading{padding-inline:10px}
+ #desk .pages{margin:7px;padding-inline:7px}
  #desk .top .txt,#desk .brand{display:none}
  #desk .top .solid{padding-inline:9px}
  #desk .top .line{gap:4px}
@@ -128,7 +130,7 @@ html,body {height:100%;margin:0;overflow:hidden}
  #desk .tools .cluster{gap:0}
 }
 @media(max-width:740px){
- #desk .inspect{position:fixed;right:9px;top:70px;bottom:9px;z-index:5;width:min(316px,92vw)}
+ #desk .inspect{position:fixed;right:9px;top:135px;bottom:9px;z-index:5;width:min(316px,92vw)}
  #desk #fileName{max-width:26vw}
  #desk .top .logo,#desk .top .sep,#desk #save .txt{display:none}
  #desk #files{padding-inline:2px;gap:1px}
@@ -265,10 +267,9 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk .fileActions .pv-button{padding-inline:11px;font-size:13px;gap:6px}
 #desk #files{min-width:0;flex-shrink:1}
 #desk #fileName{max-width:min(23vw,360px)}
-#desk #originTools .pv-button{background:var(--pv-ink);color:var(--pv-panel);border:1px solid var(--pv-ink);padding:0;inline-size:var(--pv-control-size)}
-#desk #originTools .pv-button:hover:enabled{opacity:.85}
+#desk #originTools .pv-button{padding:0;inline-size:var(--pv-control-size)}
 #desk #originBtn[aria-pressed=true]{outline:1px solid var(--pv-focus);outline-offset:2px}
-#desk #originTools{display:flex;align-items:center;gap:10px;flex:none}
+#desk #originTools{display:flex;align-items:center;gap:3px;flex:none}
 #desk #modes:empty{display:none}
 #desk #leftTools{flex-wrap:wrap}
 #desk #originCue{pointer-events:none;z-index:4;display:flex;align-items:center;gap:4px;position:absolute;border-radius:5px;padding:3px 6px;background:var(--pv-panel);color:var(--pv-ink);box-shadow:var(--pv-shadow-card);border:1px solid var(--pv-card-line);font-size:12px}
@@ -360,10 +361,6 @@ html,body {height:100%;margin:0;overflow:hidden}
   #desk .rail{margin-left:calc(-1 * var(--panel-width) - var(--gap))}
   #desk .inspect{margin-right:calc(-1 * var(--panel-width) - var(--gap))}
  }
- @media(max-width:940px){
-  #desk .rail[hidden]{margin-left:0;translate:-105% 0}
-  @starting-style{#desk .rail{margin-left:0;translate:-105% 0}}
- }
  @media(max-width:740px){
   #desk .inspect[hidden]{margin-right:0;translate:105% 0}
   @starting-style{#desk .inspect{margin-right:0;translate:105% 0}}
@@ -448,10 +445,11 @@ html,body {height:100%;margin:0;overflow:hidden}
 }
 #desk .pv-card-title .ico{width:15px;height:15px;color:var(--pv-muted)}
 #desk .content .pv-card[aria-pressed]{padding-left:38px}
-#desk .content .pv-card[aria-pressed]::after{
- content:"";position:absolute;top:50%;left:12px;transform:translateY(-50%);width:15px;height:15px;
+#desk .content .pv-card[data-block]::after{
+ content:"";position:absolute;top:50%;left:12px;transform:translate(-8px,-50%);opacity:0;width:15px;height:15px;
  border-radius:4px;border:1px solid var(--pv-card-line);color:var(--pv-card);display:grid;place-items:center
 }
+#desk .content .pv-card[data-block][aria-pressed]::after{opacity:1;transform:translate(0,-50%)}
 #desk .content .pv-card[aria-pressed=true]::after{content:"✓";font:600 12px/1 var(--pv-font-sans);background:var(--pv-ink);border-color:var(--pv-ink)}
 #desk .content .pv-card[aria-pressed=true]{border-color:var(--pv-ink);background:var(--pv-hover)}
 #desk .inspect .pv-heading button[aria-pressed=true]{background:var(--pv-hover);border-color:var(--pv-card-line)}
@@ -480,7 +478,9 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk .fontLibrary h2 small{margin-left:10px;font-weight:400}
 #desk .libraryBody{display:flex;flex-direction:column;gap:14px;min-height:0}
 #desk .libraryBody>.line{flex:none;gap:12px}
-#desk #sampleText{flex:1;min-width:0;height:34px;padding-inline:11px}
+#desk #sampleText{flex:none;width:100%;height:34px;padding-inline:11px}
+#desk .fontCard[hidden]{display:none}
+#desk #fontSearch{flex:1;min-width:0;height:34px;padding-inline:11px}
 #desk #sampleText:focus-visible{outline:none;border-color:var(--pv-focus);box-shadow:0 0 0 1px var(--pv-focus)}
 #desk #importFont{height:34px;padding-inline:12px}
 #desk .fontGrid{
@@ -503,4 +503,100 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk .fontExample circle{fill:currentColor}
 #desk .libraryBody [role=status]{white-space:normal;overflow-wrap:anywhere}
 #desk .libraryBody .line .line{flex:none}
+
+#desk #fileName{min-width:0;margin-inline-start:6px;font-size:13px}
+#desk #files{flex:none}
+#desk #editModes{position:relative;isolation:isolate;box-shadow:none}
+#desk #editModes button{padding-inline:9px;font-size:13px}
+#desk #editModes[data-indicator] button{background:transparent;box-shadow:none;border-color:transparent}
+#desk #gridSize{font-size:12px;padding-inline:4px}
+#desk #toggleGrid[aria-pressed=true],#desk .drawPalette button[aria-pressed=true]{
+ background:var(--pv-hover);color:var(--pv-ink);border-color:var(--pv-card-line)
+}
+#desk #sheet.gridded .inkLayer:first-of-type{
+ background-image:linear-gradient(to right,#426fb533 1px,transparent 1px),linear-gradient(to bottom,#426fb533 1px,transparent 1px);
+ background-size:var(--grid-step)
+}
+#desk #viewport[data-selecting=true][data-tool=pick] #sheet{cursor:default}
+#desk .content .pv-card[aria-current=true]{border-color:var(--pv-ink);background:var(--pv-hover)}
+#desk .drawPalette{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+#desk .rubberRing{position:absolute;pointer-events:none;border:1px solid #bd4237;border-radius:50%;background:#ff776422;z-index:5}
+#desk .radiusField{width:92px;min-width:0;transition:width .2s,opacity .2s,transform .2s}
+@media(prefers-reduced-motion:reduce){#desk .radiusField{transition:none}}
+#desk .radiusField input{width:100%;min-width:0}
+#desk .radiusField[inert]{width:0;opacity:0;transform:translateX(-8px);overflow:hidden}
+#desk [id^=brush-][aria-pressed=true]{background:var(--pv-hover);border-color:var(--pv-card-line)}
+#desk .actionSlot{display:flex;gap:3px;align-items:center;justify-content:flex-end;max-width:104px;opacity:1;transform:translateX(0)}
+#desk .actionSlot:not(:has(>button:nth-child(3))){max-width:60px}
+#desk #singleActions.actionSlot[inert],#desk #actions .actionSlot[inert]{max-width:0;opacity:0;transform:translateX(10px);pointer-events:none;overflow:clip}
+#desk #singleActions.actionSlot[inert]{transform:translateX(18px)}
+#desk #actions .selectAllSlot:not([inert]){max-width:30px}
+#desk #selectAllStrokes[aria-pressed=true]{background:var(--pv-hover);border-color:var(--pv-card-line)}
+#desk .brushTools{gap:3px;overflow:clip}
+#desk .brushTools>.pv-button{display:flex;flex:1 1 0;min-width:42px;flex-direction:column;gap:6px;min-height:56px;padding:7px 1px;font-size:12px}
+#desk .brushTools .actionSlot{flex:none;overflow:clip}
+#desk .brushTools .actionSlot .pv-button{min-width:28px;width:28px;padding:3px}
+#desk .brushTools .radiusField{flex:none}
+@media (prefers-reduced-motion:no-preference){
+ #desk .content button.pv-card[data-block]{
+  transition:padding-left 220ms var(--pv-ease),background-color 160ms,border-color 160ms,transform 130ms var(--pv-ease)
+ }
+ #desk .content .pv-card[data-block]::after,#desk .actionSlot{
+  transition:transform 230ms var(--pv-ease),opacity 180ms ease,max-width 230ms var(--pv-ease)
+ }
+}
+#desk .drawPalette .pv-button{
+ display:flex;flex-direction:column;gap:6px;inline-size:auto;min-height:56px;
+ padding:7px 2px;font-size:12px;color:var(--pv-muted)
+}
+#desk .drawPalette.drawEffects{grid-template-columns:repeat(5,minmax(0,1fr));gap:2px}
+#desk .drawEffects .pv-button{font-size:11px;min-height:50px;padding-inline:0}
+#desk #actions .pv-button{min-inline-size:28px;padding-inline:3px}
+#desk[data-drawing=true] #viewport[data-over-selection=true] #sheet{cursor:move}
+#desk .importPreview{align-self:center;max-width:100%;max-height:26vh;height:200px;background:white;box-shadow:var(--pv-shadow-card)}
+#desk .shortcutKey{width:150px;text-align:center;cursor:pointer}
+#desk #tour{position:fixed;inset:0;margin:0;padding:0;border:0;width:100%;height:100%;max-width:none;max-height:none;background:transparent;overflow:hidden;color:var(--pv-ink)}
+#desk #tour::backdrop{background:transparent}
+#desk .tourHole{
+ position:absolute;border-radius:10px;box-shadow:0 0 0 200vmax rgb(0 0 0 / 56%);pointer-events:none
+}
+#desk .tourCard{
+ position:absolute;display:grid;gap:14px;width:min(310px,90vw);max-height:90vh;overflow:auto;
+ padding:17px;font-size:14px;line-height:1.65;box-shadow:0 10px 36px #0003
+}
+#desk .tourCard strong{font-size:16px}
+@media (prefers-reduced-motion:no-preference){
+ #desk .tourHole,#desk .tourCard{transition:top 270ms var(--pv-ease),left 270ms var(--pv-ease),width 270ms var(--pv-ease),height 270ms var(--pv-ease)}
+ #desk #tour[open]{animation:pv-fade 200ms ease}
+ #desk .pv-dialog,#desk .pv-dialog::backdrop{
+  animation:none;opacity:0;
+  transition:opacity 180ms ease,transform 180ms var(--pv-ease),display 180ms allow-discrete,overlay 180ms allow-discrete
+ }
+ #desk .pv-dialog{transform:translateY(6px)}
+ #desk .pv-dialog[open],#desk .pv-dialog[open]::backdrop{opacity:1;transform:none}
+ @starting-style{
+  #desk .pv-dialog[open]{opacity:0;transform:translateY(6px)}
+  #desk .pv-dialog[open]::backdrop{opacity:0}
+ }
+}
+@container (max-width:720px){
+ #desk .tools .sep,#desk #editModes .txt{display:none}
+ #desk .tools .line,#desk .tools .cluster,#desk #originTools{gap:2px}
+ #desk .tools .pv-button{min-inline-size:28px;padding-inline:4px}
+}
+@container (max-width:500px){
+ #desk .tools{padding:7px;gap:4px}
+ #desk #rightTools{margin-left:auto}
+ #desk #editModes button{padding-inline:4px}
+ #desk #scale #zoom{display:none}
+}
+@container (max-width:390px){
+ #desk .tools{padding-inline:5px}
+ #desk .tools .pv-button,#desk #originTools .pv-button{min-inline-size:24px;inline-size:24px;padding:0}
+ #desk #editModes button{padding-inline:2px}
+ #desk #gridSize,#desk #modes button{inline-size:auto;padding-inline:3px}
+ #desk #gridSize{font-size:11px}
+ #desk .tools .ico{width:15px;height:15px}
+}
+
 @media(max-width:910px){#desk .top .fileActions .ico,#desk .top .logo{display:none}}

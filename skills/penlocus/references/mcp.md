@@ -16,6 +16,24 @@
 
 下一次用 adjusted.plx 做预览。
 
+## 绘迹工具
+
+折线使用 add_drawing 的 kind=polyline 和至少两个顶点。局部擦除调用 erase_drawings，传 project、output、points_mm 和 radius_mm。list_fonts 支持 query 搜索。set_export_options 的 serpentine、return_to_start、dot_dwell_ms 保存到工程，停留时间设 0 可关闭，不改桌面偏好。
+
+用 list_drawings 核对已有绘迹。以下为 add_drawing 的参数。
+
+```json
+{"project":"blank.plx","page":1,"kind":"rect","points_mm":[[30,40],[90,75]],"dashed":true,"output":"outline.plx"}
+```
+
+若返回的 drawing_ids 为 [1]，则可用以下参数调用 transform_drawings 左右翻转选区。实际操作使用返回的数字 ID。
+
+```json
+{"project":"outline.plx","page":1,"drawing_ids":[1],"effect":"flip_x","output":"flipped.plx"}
+```
+
+同一组选区可用 move_drawings 移动、copy_drawings 复制、set_drawings_locked 锁定或 delete_drawings 删除。import_gcode 传 project、output、gcode_file 和可选页码。处理后用 render_preview 查看文字和绘迹的相对位置。
+
 ## 1.2.0 工具
 
 - create_blank 传 output 会同时创建同名 PDF。set_paper_size 另传 project 和 page。两者可传 preset（如 A4、B5、B5-JIS），或一起传 width_mm 和 height_mm。横向用 landscape=true。

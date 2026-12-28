@@ -43,7 +43,7 @@ python skills/penlocus/scripts/detect_penlocus.py
 } } } | ConvertTo-Json -Depth 5
 ```
 
-使用 TOML 的客户端可将生成的 command 和 args 放在 `[mcp_servers.penlocus]` 下。源码模式使用虚拟环境的 Python，工作目录设为源码根目录，参数依次为 `-m`、`paperink.mcp`、`--workspace` 和底稿目录绝对路径。客户端负责启动和关闭服务，1.1.0 的工具列表有 16 项，1.2.0 源码版有 23 项。可把 [penlocus Skill](../skills/penlocus/SKILL.md) 所在目录放入客户端支持的技能目录。
+使用 TOML 的客户端可将生成的 command 和 args 放在 `[mcp_servers.penlocus]` 下。源码模式使用虚拟环境的 Python，工作目录设为源码根目录，参数依次为 `-m`、`paperink.mcp`、`--workspace` 和底稿目录绝对路径。客户端负责启动和关闭服务，1.1.0 的工具列表有 16 项，当前源码版有 32 项。可把 [penlocus Skill](../skills/penlocus/SKILL.md) 所在目录放入客户端支持的技能目录。
 
 可以用下面的请求测试连接。
 
@@ -59,6 +59,10 @@ python skills/penlocus/scripts/detect_penlocus.py
 | import_font、render_font | 导入指定的本地字体、查看最多 16 字的真实轨迹 PNG |
 | list_fonts、check_glyphs | 查看字体键和可用字形，建议指定 project |
 | list_blocks、add_block、update_block、delete_block | 读取与修改书写区，按 block_id 定位已有区域 |
+| erase_drawings | 按毫米轨迹和半径局部擦除未锁定绘迹 |
+| list_drawings、add_drawing、import_gcode | 读取绘迹、添加形状或自由笔、从 G-code 提取落笔轨迹 |
+| move_drawings、copy_drawings、transform_drawings | 按同页整数 ID 批量移动、复制、旋转、翻转、切换虚实 |
+| set_drawings_locked、delete_drawings | 批量锁定、解锁或删除绘迹 |
 | format_selection、set_blocks_locked | 修改局部字符样式、批量锁定或解锁同页书写区 |
 | render_preview、validate_layout | 查看叠加图、检查每个区域的缺字和溢出 |
 | set_origin | 将建议原点写入新工程，保留人工确认环节 |
@@ -70,6 +74,8 @@ python skills/penlocus/scripts/detect_penlocus.py
 - MCP 渲染时不传 output 会直接返回 PNG 图片及尺寸，传入则保存 PNG。CLI 渲染必须指定 output。红框表示缺字或溢出，十字定位原点。预览不验证表格语义或实机位置。
 - 调用 `update_block` 时可传入 `{"project":"review.plx","block_id":"fill-001","font_size_mm":7,"output":"small.plx"}`。支持字号、字间距、行距、对齐、字体键、随机笔迹及涂改参数。设置范围请查看工具定义。
 - 导出指令前先在桌面端核对实际笔轴设置并保存，检查上位机和设备方向。执行 `export_gcode` 会重新排版、生成并虚拟回放，最后由 Windows 本机用户核对原点和出码参数。无法弹窗时请在桌面端完成导出。全程不连接设备。
+
+绘迹使用整数 ID，书写区使用字符串 ID。绘迹坐标、效果参数与导入限制见[绘迹与轨迹导入](../skills/penlocus/SKILL.md#绘迹与轨迹导入)。导入 G-code 只提取落笔轨迹，导出时先写文字再绘图。
 
 ## 1.2.0 新功能
 
