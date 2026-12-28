@@ -1,0 +1,183 @@
+"""Run manually on Windows with python -m tests.webview_pages from the project root."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import time
+
+import pymupdf
+import webview
+
+from paperink import core
+from paperink.desktop import Session, page_html
+
+
+def exercise(folder):
+    with pymupdf.open() as pdf:
+        for width, height in [(210, 297), (105, 148), (105, 148)]:
+            pdf.new_page(width=width*72/25.4, height=height*72/25.4)
+        pdf.save(folder / "sample.pdf")
+    with patch.object(core, "FONTS_DEFAULT", folder / "demo.json"):
+        session = Session(core.GlyphCatalog(), lambda ext, name=None: folder / ("sample." + ext))
+    prefs = {"guided": True, "language": "en"}
+    errors = []
+
+    def request(op, state):
+        if op == "preferences":
+            return {"data": {"settings": prefs, "panels": {}}}
+        if op == "settings":
+            prefs.update(state)
+        if op in ("settings", "panels", "dirty", "theme"):
+            return {"data": True}
+        return {"data": session.execute(op, state)}
+
+    window = webview.create_window("PenLocus test", html=page_html(), hidden=True)
+    window.expose(request)
+
+    def check():
+        js = window.evaluate_js
+
+        def wait_for(expr):
+            deadline = time.monotonic()+10
+            while not js(expr):
+                if time.monotonic() >= deadline:
+                    raise AssertionError(expr)
+                time.sleep(.05)
+
+        try:
+            window.events.loaded.wait(10)
+            wait_for("!!source && !busy && $('files').textContent.trim()==='File'")
+            assert js("""[.25,.55,1,2,3.5].every(zoom=>{
+                const scale=zoom*96/25.4;
+                const raw=cleanLine(Array.from({length:5001},(_,i)=>
+                    [10+i/50,40+.65*i/50].map(x=>Math.round(x*scale)/scale)));
+                const curve=cleanLine(smoothPen(raw,1/scale));
+                const jitter=pts=>pts.slice(1).reduce((sum,[x,y],i)=>
+                    sum+Math.abs(y-pts[i][1]-.65*(x-pts[i][0])),0);
+                return curve.length<raw.length && jitter(curve)<jitter(raw)*.3 &&
+                    String(curve[0])===String(raw[0]) && String(curve.at(-1))===String(raw.at(-1))
+            })""")
+            assert js("""smoothPen([[1,2]],1).length===1 &&
+                smoothPen([[1,2],[1.01,2]],1).length===2 &&
+                smoothPen([[0,0],[10,0],[10,10]],1).some(([x,y])=>Math.hypot(10-x,y)<.2)""")
+            js("openDocument('import');true")
+            wait_for("pages.length===3 && !busy")
+            js("""setDrawing(true);brush='polyline';
+                window.pt=(x,y)=>drawDown({target:sheet},{x,y},()=>{});
+                window.key=k=>view.dispatchEvent(new KeyboardEvent('keydown',{key:k,bubbles:true}));
+                pt(20,60);pt(110,100);key('PageDown');key('Enter');true""")
+            wait_for("page===1 && !poly && pages.map(p=>p.length).join()==='1,0,0'")
+            js("dashed=true;pt(10,10);pt(60,50);key('PageDown');true")
+            wait_for("page===2 && !busy && pages[1][0]?.dashed && !pages[2].length")
+            js("pt(10,10);pt(40,40);key('Escape');key('PageUp');true")
+            wait_for("page===1 && !poly && pages.map(p=>p.length).join()==='1,1,0'")
+            js("dashed=false;pt(5,5);pt(10,10);key('PageUp');true")
+            wait_for("page===0 && pages.map(p=>p.length).join()==='1,2,0'")
+            js("travel(true);true")
+            wait_for("page===1 && pages.map(p=>p.length).join()==='1,1,0'")
+            js("save();true")
+            wait_for("!busy")
+            assert (folder / "sample.plx").is_file()
+            js("""setDrawing(false);
+                window.multiButton=$('multiSelect');
+                window.locationOf=b=>[b.getBoundingClientRect().x,b.getBoundingClientRect().y].join();
+                window.fixedLocation=locationOf(multiButton);
+                setDrawing(true);brush='pick';true""")
+            wait_for("multiButton===$('multiSelect') && fixedLocation===locationOf(multiButton)")
+            js("""multiButton.click();$('selectAllStrokes').click();true""")
+            wait_for("fixedLocation===locationOf(multiButton) && $('selectAllStrokes').getAttribute('aria-pressed')==='true'")
+            assert js("[...$('actions').querySelectorAll('button')].map(b=>b.id)") == [
+                "lockBlock", "multiCopy", "delete", "selectAllStrokes", "multiSelect"]
+            js("$('selectAllStrokes').click();true")
+            wait_for("!group().length && !!cardMode")
+            js("""multiButton.click();setDrawing(false);
+                window.visibleCards=()=>[...$('content').querySelectorAll('[data-block]')];
+                window.clickAt=(x,y,node=sheet)=>{
+                    const r=sheet.getBoundingClientRect();
+                    for(const type of ['pointerdown','pointerup'])
+                        node.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:1,
+                            clientX:r.left+x*r.width/pw(),clientY:r.top+y*r.height/ph()}))
+                };
+                window.clickText=id=>clickAt(12,12,sheet.querySelector('.hit[data-id="'+id+'"]'));
+                true""")
+            wait_for("$('title').textContent==='Edit text' && !!$('font') && !$('text') && !visibleCards().length")
+            js("""$('sizeUp').click();$('align1').click();
+                add(make('',10,10,60,20));inline.value='一';inline.dispatchEvent(new Event('input'));
+                window.firstBox=selected;true""")
+            wait_for("$('text')?.value==='一' && selectedItem().size===7 && selectedItem().align==='center'")
+            js("""select(null);add(make('',10,40,60,20));inline.value='二';inline.dispatchEvent(new Event('input'));
+                select(null);multiButton.click();clickText(firstBox);visibleCards()[1].click();$('sizeUp').click();true""")
+            wait_for("cardMode && !$('text') && group().length===2 && group().every(b=>!b.kind && b.size===7.5)")
+            js("""const r=sheet.getBoundingClientRect(),node=sheet.querySelector('.hit[data-id="'+firstBox+'"]');
+                for(const type of ['pointerdown','pointermove','pointerup'])
+                    (type==='pointerdown'?node:view).dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:1,
+                        clientX:r.left+(type==='pointerdown'?12:22)*r.width/pw(),clientY:r.top+12*r.height/ph()}));
+                true""")
+            wait_for("group().length===2 && group().every(b=>Math.abs(b.x-20)<1)")
+            js("clickText(firstBox);true")
+            wait_for("group().length===1 && !chosen({id:firstBox})")
+            js("$('selectAllStrokes').click();true")
+            wait_for("group().length===2 && visibleCards().length===2")
+            js("multiButton.click();true")
+            wait_for("!selected && $('size').value==='7' && !$('text')")
+            js("""setDrawing(true);dashed=false;commitStroke('pen',[[[10,120],[40,120]]]);
+                $('brush-eraser').click();multiButton.click();clickAt(20,120);true""")
+            wait_for("$('title').textContent==='Edit strokes' && brush==='pick' && cardMode && group().length===1")
+            js("visibleCards()[0].click();true")
+            wait_for("group().length===2 && group().every(b=>b.kind) && visibleCards().length===2")
+            js("clickAt(20,120);true")
+            wait_for("group().length===1 && cardMode")
+            js("multiButton.click();true")
+            wait_for("!cardMode && !selected && brush==='eraser' && !$('rubberSize').closest('label').inert")
+            wait_for("$('hatch').inert && getComputedStyle($('hatch')).opacity==='0'")
+            js("$('brush-rect').click();true")
+            # Hidden WebView2 windows may pause the compositor clock.
+            js("window.finishHatch=()=>$('hatch').getAnimations().forEach(a=>a.finish());finishHatch();true")
+            wait_for("!$('hatch').inert && getComputedStyle($('hatch')).opacity==='1'")
+            assert js("+$('dashPitch').min===2.5 && +$('hatchPitch').min===1")
+            js("$('brush-line').click();finishHatch();true")
+            wait_for("$('hatch').inert && getComputedStyle($('hatch')).opacity==='0'")
+            js("""$('brush-ellipse').click();$('hatch').click();$('dash').click();
+                $('hatchPitch').closest('label').firstChild.click();
+                commitStroke('ellipse',shapeLines({at:{x:20,y:70},brush:'ellipse'},{x:60,y:100}).map(cleanLine));true""")
+            wait_for("!busy && pages[page].at(-1).hatch_pitch===3.5 && pages[page].at(-1).dashed")
+            js("""select(pages[page].at(-1).id);
+                $('hatchAngle').dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));true""")
+            wait_for("!busy && selectedItem().hatch_angle===50")
+            js("select(null);$('settingsBtn').click();true")
+            wait_for("!!$('uiLanguage')")
+            assert js("document.querySelectorAll('.settingsDialog .settingSection').length") == 3
+            js("$('uiLanguage').click();$('uiLanguage').click();$('uiLanguage').click();true")
+            wait_for("$('uiLanguageOptions')?.matches(':popover-open') && !$('uiLanguageOptions').inert")
+            js("""const field=$('uiLanguage');
+                $('uiLanguageOptions').children[0].click();
+                [...field.closest('dialog').querySelectorAll('button')].at(-1).click();true""")
+            wait_for("$('files').textContent.trim()==='文件'")
+            assert prefs["language"] == "zh-CN"
+            js("startAnchor();setOrigin(12,20);$('originStep').click();true")
+            wait_for("!!$('originStepOptions')?.querySelector('[aria-selected=true]')")
+            js("$('originStepOptions').children[2].click();$('originConfirm').click();true")
+            wait_for("step===.5 && $('originBtn').dataset.set==='true'")
+            wait_for("pages[page].every(b=>b.kind || !!currentInk(b))")
+            js("""window.saveLeft=$('save').getBoundingClientRect().left;
+                for(let i=0;i<12;i++)setDrawing(!drawing);
+                switchPreview();for(let i=0;i<12;i++)setPreviewLayer(!inkOnly);true""")
+            wait_for("$('preview').textContent.trim()==='编辑' && $('save').getBoundingClientRect().left===saveLeft")
+            assert js("$('modes').getBoundingClientRect().right <= $('originBtn').getBoundingClientRect().left")
+            js("$('modes').lastChild.click();true")
+            wait_for("!routeLayer.hidden && [...routeLayer.querySelectorAll('path')].every(p=>p.getTotalLength()>0)")
+            js("$('modes').firstChild.click();true")
+            wait_for("routeLayer.hidden && !inkOnly")
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            window.destroy()
+
+    webview.start(check, gui="edgechromium", storage_path=str(folder / "profile"))
+    if errors:
+        raise errors[0]
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as tmp:
+        exercise(Path(tmp))
+    print("Page and language checks passed")

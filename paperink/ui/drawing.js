@@ -11,6 +11,7 @@ Object.assign(paths,{
  line:'M4 20 20 4',rect:'M3 5h18v14H3Z',ellipse:'M2 12a10 8 0 1 0 20 0 10 8 0 1 0-20 0',
  triangle:'M12 3 22 20H2Z',arrow:'M4 20 20 4H10M20 4v10',
  grid:'M3 3h18v18H3zM9 3v18M15 3v18M3 9h18M3 15h18',
+ hatch:'M3 3h18v18H3ZM3 10l7-7M3 17 17 3M6 21 21 6M13 21l8-8',
  dash:'M3 12h3m4 0h4m4 0h3',
  effect_left:'M4 10a8 8 0 1 1 2 8M4 4v6h6',
  effect_right:'M20 10a8 8 0 1 0-2 8m2-14v6h-6',
@@ -42,7 +43,7 @@ function syncDrawingTools(){
  const bar=$('editModes');
  bar.hidden=mode!=='edit';
  [...bar.children].forEach((b,i)=>b.setAttribute('aria-pressed',String(!!i===drawing)));
- positionIndicator(bar);
+
  const show=drawing&&mode==='edit';
  $('gridTools').hidden=!show;
  $('toggleGrid').setAttribute('aria-pressed',String(grid));
@@ -57,7 +58,7 @@ for(const [id,name,text] of [['textMode','type','文本'],['drawMode','edit','�
  const button=btn('',()=>setDrawing(id==='drawMode'));button.id=id;
  button.append(icon(name),el('span','txt',text));$('editModes').append(button)
 }
-indicatorObserver.observe($('editModes'));
+
 const gridSize=btn('',()=>{
  const field=dimension('网格间距',spacing,1,100,()=>{},'mm','gridSpacing');
  const d=dialog('辅助网格',col(field,row(btn('取消',()=>d.close()),btn('应用',()=>{
@@ -66,23 +67,58 @@ const gridSize=btn('',()=>{
 });
 gridSize.classList.add('quiet');gridSize.id='gridSize';
 $('gridTools').append(ib('toggleGrid','grid','辅助网格',()=>{grid=!grid;syncDrawingTools()}),gridSize);
+const closedShapes=['rect','ellipse','triangle'];
+const pattern={dash_pitch:5,hatch_pitch:3,hatch_angle:45};
+let filled=false;
+function stepper(id,name,min,max,step,update){
+ const input=el('input','');
+ input.type='number';input.id=id;input.min=min;input.max=max;input.step=step;
+ input.setAttribute('aria-label',name);
+ function change(value){
+  const next=round(clamp(value,min,max));
+  input.value=next;
+  if(+input.dataset.current===next)return;
+  input.dataset.current=next;update(next)
+ }
+ input.onchange=()=>change(Number.isFinite(input.valueAsNumber)?input.valueAsNumber:+input.dataset.current);
+ input.onkeydown=e=>{if(e.key==='Enter')input.blur()};
+ function arrow(sign){
+  const button=el('button','',icon('down'));
+  button.type='button';button.setAttribute('aria-label',localeUI.english()?(sign>0?'Increase ':'Decrease ')+localeUI.translate(name):(sign>0?'增加':'减少')+name);
+  button.onclick=()=>change(+input.dataset.current+sign*step);
+  return button
+ }
+ const field=el('label','stepper',arrow(1),input,arrow(-1));
+ field.dataset.stepper=id;
+ field.addEventListener('wheel',e=>{
+  if(!e.deltaY||field.inert||busy)return;
+  e.preventDefault();change(+input.dataset.current-Math.sign(e.deltaY)*step)
+ },{passive:false});
+ return field
+}
+function syncStep(id,show,value){
+ const input=$(id);
+ input.closest('.stepper').inert=!show;
+ input.dataset.current=value;input.value=value
+}
+function changePattern(key,value){
+ const items=group();
+ if(!items.length){pattern[key]=value;return}
+ if(blocked(items)){syncDrawingPanel(items,cardMode||more.length);return}
+ applyEffect(items,'pattern',false,{[key]:value})
+}
 function drawingPanel(c){
  const bar=el('div','drawPalette');bar.id='drawPalette';
  const tools=row();tools.classList.add('brushTools');
  for(const key of ['pick','pen','eraser']){
   const button=ib('brush-'+key,key,shapeNames[key],()=>{
-   brush=key;if(key!=='pick')select(null);
+   if(key!=='pick')select(null);
+   brush=key;
    syncDrawingTools();syncDrawingPanel(group(),!!cardMode||!!more.length);view.focus({preventScroll:true})
   });
   button.append(el('span','',shapeNames[key]));tools.append(button)
  }
- const radius=dimension('',eraserRadius,.1,50,v=>eraserRadius=v,'mm','rubberSize');
- const field=radius.querySelector('input');
- field.setAttribute('aria-label','橡皮半径');
- radius.classList.add('radiusField');
- radius.addEventListener('wheel',e=>{
-  e.preventDefault();field.value=round(eraserRadius-Math.sign(e.deltaY)*.1);field.onchange()
- },{passive:false});
+ const radius=stepper('rubberSize','橡皮半径',.1,50,.1,v=>eraserRadius=v);
  tools.append(radius);
  {
   const copy=ib('draw-copy','copy','复制笔迹',()=>copyBlocks());
@@ -92,51 +128,76 @@ function drawingPanel(c){
  for(const [key,name] of Object.entries(shapeNames)){
   if(['gcode','pick','pen','eraser'].includes(key))continue;
   const b=ib('brush-'+key,key,name,()=>{
-   brush=key;select(null);syncDrawingTools();view.focus({preventScroll:true})
+   setCardMode(false);brush=key;select(null);syncDrawingTools();view.focus({preventScroll:true})
   });
   b.append(el('span','',name));bar.append(b)
  }
  const effects=el('div','drawPalette drawEffects');
- for(const [id,name] of [['left','左旋'],['right','右旋'],['flip_x','水平翻转'],['flip_y','垂直翻转'],['dash','虚线']]){
-  const button=ib(id==='dash'?'dash':'effect-'+id,id==='dash'?id:'effect_'+id,name,()=>{
+ for(const [id,name] of [['left','左旋'],['right','右旋'],['flip_x','水平翻转'],['flip_y','垂直翻转']]){
+  const button=ib('effect-'+id,'effect_'+id,name,()=>{
    const items=group();
-   if(id==='dash'&&!items.length){
-    dashed=!dashed;button.setAttribute('aria-pressed',String(dashed));return
-   }
-   if(!items.length||items.some(b=>!b.kind)||blocked(items))return;
-   applyEffect(items,id==='dash'&&items.every(b=>b.dashed)?'solid':id)
+   if(items.length&&!blocked(items))applyEffect(items,id)
   });
   button.append(el('span','',name));effects.append(button)
  }
- const panel=col(tools,rule(),el('strong','','形状'),bar,el('strong','','效果'),effects,rule());
+ const patterns=el('div','drawPalette patterns');
+ for(const [id,name] of [['dash','虚线'],['hatch','填充']]){
+  const button=ib(id,id,name,()=>{
+   const items=group(),dash=id==='dash';
+   if(!items.length){
+    if(dash)dashed=!dashed;else filled=!filled;
+    syncDrawingPanel(items,cardMode);return
+   }
+   if(blocked(items))return;
+   const on=items.every(b=>dash?b.dashed:b.hatch_pitch);
+   const params=dash?{dash_pitch:pattern.dash_pitch}:{hatch_pitch:pattern.hatch_pitch,hatch_angle:pattern.hatch_angle};
+   applyEffect(items,on?(dash?'solid':'clear_hatch'):id,false,on?{}:params)
+  });
+  button.append(el('span','',name));patterns.append(button);
+  if(id==='dash')patterns.append(stepper('dashPitch','虚线周期',2.5,20,.5,v=>changePattern('dash_pitch',v)));
+  else patterns.append(stepper('hatchPitch','填充间距',1,15,.5,v=>changePattern('hatch_pitch',v)),
+                       stepper('hatchAngle','填充角度',0,180,5,v=>changePattern('hatch_angle',v)))
+ }
+ const panel=col(tools,rule(),el('strong','','形状'),bar,el('strong','','效果'),effects,patterns,rule());
  panel.id='drawingTools';c.append(panel)
 }
 function syncDrawingPanel(items,many){
  const radius=$('rubberSize').closest('label');
- radius.inert=brush!=='eraser'||!!items.length;
+ syncStep('rubberSize',brush==='eraser'&&!items.length,eraserRadius);
  if(radius.inert)cursorRing.remove();
  const canEdit=items.length&&items.every(b=>b.kind);
  $('singleActions').inert=many||!canEdit;
  for(const b of $('content').querySelectorAll('[id^=brush-]'))
   b.setAttribute('aria-pressed',String(b.id==='brush-'+brush));
  for(const b of $('content').querySelectorAll('.drawEffects button'))
-  b.disabled=!canEdit&&(b.id!=='dash'||!!items.length);
- $('dash').setAttribute('aria-pressed',String(items.length?items.every(b=>b.dashed):dashed))
+  b.disabled=!canEdit;
+ const canFill=items.length?items.every(b=>closedShapes.includes(b.kind)):closedShapes.includes(brush);
+ const dashOn=items.length?items.every(b=>b.dashed):dashed;
+ const fillOn=canFill&&(items.length?items.every(b=>b.hatch_pitch):filled);
+ $('hatch').inert=!canFill;
+ $('dash').setAttribute('aria-pressed',String(dashOn));
+ $('hatch').setAttribute('aria-pressed',String(fillOn));
+ const values=items[0]||pattern;
+ syncStep('dashPitch',dashOn,values.dash_pitch??5);
+ syncStep('hatchPitch',fillOn,values.hatch_pitch??3);
+ syncStep('hatchAngle',fillOn,values.hatch_angle??45)
 }
 
-async function applyEffect(items,effect,creating=false){
+async function applyEffect(items,effect,creating=false,parameters={}){
  if(busy||drag||mode!=='edit')return;
  busy=true;root.inert=true;
  try{
-  const result=await requestNative('drawingEffect',{version:source.version,page:page+1,size:sizes[page],items,effect});
+  const owner=page,version=source.version;
+  const result=await requestNative('drawingEffect',{version:source.version,page:page+1,size:sizes[page],items,effect,parameters});
+  if(page!==owner||source.version!==version)return;
   const changes=new Map(result.map(b=>[b.id,b]));
   const next=creating?[...pages[page],...result]:pages[page].map(b=>changes.get(b.id)||b);
   if(!fitsPage(next))return;
-  record();pages[page]=next;
-  if(creating)select(null);
+  record(effect==='pattern'?'pattern:'+items.map(b=>b.id).join(',')+Object.keys(parameters):'');pages[page]=next;
+  if(creating){select(null);animateNewCards(result)}
   else{inspect();paint();sync()}
  }catch(error){warn(error.message)}
- finally{busy=false;root.inert=false}
+ finally{busy=false;root.inert=false;if($('drawingTools'))syncDrawingPanel(group(),cardMode||more.length)}
 }
 function strokeItem(kind,lines){
  let x=Infinity,y=Infinity,right=-Infinity,bottom=-Infinity;
@@ -146,16 +207,83 @@ function strokeItem(kind,lines){
  const paths=lines.map(line=>line.map(([u,v])=>[round(u-x),round(v-y)]));
  return {kind,id:++seq,x,y,w:round(right-x),h:round(bottom-y),paths,dashed:false,locked:false}
 }
+// Average the piecewise linear path by distance, not by mouse event count.
+// Distances are paper millimetres. The pixel term compensates for input quantization.
+function smoothPen(points,mmPerPixel){
+ if(points.length<3)return points;
+ const radius=clamp(3.5*mmPerPixel,1.25,4);
+ const maxShift=clamp(.78*mmPerPixel,.18,.85);
+ const filtered=averagePen(points,radius,maxShift);
+ return simplifyPen(filtered,clamp(.12*mmPerPixel,.035,.12))
+}
+function averagePen(points,radius,maxShift){
+ const n=points.length;
+ const distance=new Float64Array(n),areaX=new Float64Array(n),areaY=new Float64Array(n);
+ for(let i=1;i<n;i++){
+  const [x,y]=points[i],[a,b]=points[i-1],length=Math.hypot(x-a,y-b);
+  distance[i]=distance[i-1]+length;
+  areaX[i]=areaX[i-1]+length*(x+a)/2;
+  areaY[i]=areaY[i-1]+length*(y+b)/2
+ }
+ // The two window edges move monotonically, so each segment is visited at most twice.
+ function edge(){
+  let i=0;
+  return t=>{
+   while(i<n-2&&distance[i+1]<=t)i++;
+   const [x,y]=points[i],[a,b]=points[i+1],h=t-distance[i];
+   const k=h*h/(2*(distance[i+1]-distance[i])||1);
+   const f=h/(distance[i+1]-distance[i]||1);
+   return [areaX[i]+h*x+k*(a-x),areaY[i]+h*y+k*(b-y),x+f*(a-x),y+f*(b-y)]
+  }
+ }
+ const left=edge(),right=edge(),out=[points[0]];
+ for(let i=1;i<n-1;i++){
+  const s=distance[i],r=Math.min(radius,s,distance[n-1]-s);
+  if(!r)continue;
+  const [ax,ay,lx,ly]=left(s-r),[bx,by,rx,ry]=right(s+r),[x,y]=points[i];
+  const dx=(bx-ax)/(2*r)-x,dy=(by-ay)/(2*r)-y;
+  // Bound corner rounding even on a zoomed-out page.
+  const turn=(x-lx)*(rx-x)+(y-ly)*(ry-y);
+  const cap=turn<=0 ? .18 : maxShift;
+  const weight=Math.min(1,Math.min(cap,r*.26)/(Math.hypot(dx,dy)||1));
+  out.push([x+weight*dx,y+weight*dy])
+ }
+ out.push(points[n-1]);
+ return out
+}
+
+// Bounded Douglas-Peucker passes remove redundant G1 moves without bridging a bend.
+function simplifyPen(points,tolerance){
+ const result=[points[0]],limit=tolerance*tolerance;
+ for(let start=0;start<points.length-1;start+=256){
+  const stack=[[start,Math.min(start+256,points.length-1)]];
+  while(stack.length){
+   const [lo,hi]=stack.pop(),[x,y]=points[lo],dx=points[hi][0]-x,dy=points[hi][1]-y;
+   let worst=limit,split=0;
+   for(let i=lo+1;i<hi;i++){
+    const a=points[i][0]-x,b=points[i][1]-y;
+    const t=clamp((a*dx+b*dy)/(dx*dx+dy*dy||1),0,1);
+    const error=(a-t*dx)**2+(b-t*dy)**2;
+    if(error>worst){worst=error;split=i}
+   }
+   if(split)stack.push([split,hi],[lo,split]);
+   else result.push(points[hi])
+  }
+ }
+ return result
+}
+function appendPoint(d,p){
+ const last=d.points.at(-1);
+ if(last[0]===p.x&&last[1]===p.y)return;
+ if(d.points.length<150000)d.points.push([p.x,p.y]);else d.full=true
+}
 function shapeLines(d,p,constrain){
  const {x,y}=d.at;
  let dx=p.x-x,dy=p.y-y;
  const kind=d.brush;
  if(kind==='pen'||kind==='eraser'){
-  const a=d.points.at(-1);
-  if(a[0]!==p.x||a[1]!==p.y){
-   if(d.points.length<150000)d.points.push([p.x,p.y]);else d.full=true
-  }
-  return [d.points]
+  appendPoint(d,p)
+  return [kind==='pen'?smoothPen(d.points,d.mmPerPixel):d.points]
  }
  if(constrain){
   if(['line','arrow'].includes(kind)){
@@ -222,8 +350,8 @@ function hitStroke(p){
 let poly=null,eraserRadius=2;
 function finishPolyline(cancel=false){
  if(!poly)return;
- const {guide,points}=poly;poly=null;guide.remove();
- if(!cancel&&points.length>1)commitStroke('polyline',[points])
+ const {guide,points,owner,version}=poly;poly=null;guide.remove();
+ if(!cancel&&points.length>1&&owner===page&&version===source.version)return commitStroke('polyline',[points])
 }
 document.addEventListener('pointerdown',e=>{
  if(!poly)return;
@@ -271,24 +399,27 @@ function drawDown(e,at,capture){
  if(!cardMode&&!selected&&brush==='polyline'){
   if(!poly){
    const guide=el('div','inkLayer');guide.style.pointerEvents='none';sheet.append(guide);
-   guide.innerHTML='<svg class="sheetSvg" viewBox="0 0 '+pw()+' '+ph()+'"><path fill="none" stroke="#1d304c" stroke-width=".43" '+(dashed?'stroke-dasharray="3 2"':'')+'/></svg>';
-   poly={guide,points:[]}
+   guide.innerHTML='<svg class="sheetSvg" viewBox="0 0 '+pw()+' '+ph()+'"><path fill="none" stroke="#1d304c" stroke-width=".43" '+(dashed?'stroke-dasharray="'+pattern.dash_pitch*.6+' '+pattern.dash_pitch*.4+'"':'')+'/></svg>';
+   poly={guide,points:[],owner:page,version:source.version}
   }
   const last=poly.points.at(-1);
   if(!last||last[0]!==at.x||last[1]!==at.y)poly.points.push([at.x,at.y]);
   return
  }
  const b=hitStroke(at);
+ if(cardMode){
+  pickCardOnSheet(b,e,capture);
+  return
+ }
  if((e.ctrlKey||e.shiftKey||e.metaKey)&&b){extendSelection(b.id,e);return}
  if(brush==='pick'||(b&&chosen(b))){
   if(!b){select(null);capture('marquee');return}
   if(!chosen(b))select(b.id);
   capture('move',{id:b.id,before:snapshot(),original:group().map(b=>({...b}))});return
  }
- if(cardMode){select(null);return}
  const clearing=!!selected;
  if(clearing)select(null);
- capture('draw',{points:[[at.x,at.y]],brush,clearing})
+ capture('draw',{points:[[at.x,at.y]],brush,clearing,mmPerPixel:pw()/sheet.getBoundingClientRect().width})
 }
 function drawMove(d,e){
  if(d.kind==='marquee'){
@@ -297,11 +428,23 @@ function drawMove(d,e){
  }
  if(!d.guide){
   d.guide=el('div','inkLayer');sheet.append(d.guide);
-  d.guide.innerHTML='<svg class="sheetSvg" viewBox="0 0 '+pw()+' '+ph()+'"><path fill="none" stroke="#1d304c" stroke-width=".43" stroke-linejoin="round" stroke-linecap="round" '+(dashed?'stroke-dasharray="3 2"':'')+'/></svg>'
+  d.guide.innerHTML='<svg class="sheetSvg" viewBox="0 0 '+pw()+' '+ph()+'"><path fill="none" stroke="#1d304c" stroke-width=".43" stroke-linejoin="round" stroke-linecap="round" '+(dashed?'stroke-dasharray="'+pattern.dash_pitch*.6+' '+pattern.dash_pitch*.4+'"':'')+'/></svg>'
  }
  if(d.brush==='eraser'){
   const pen=d.guide.querySelector('path');
   pen.setAttribute('stroke-width',2*eraserRadius);pen.setAttribute('stroke','#e8685955');pen.removeAttribute('stroke-dasharray')
+ }
+ if(d.brush==='pen'){
+  // Collect all input but rebuild the preview only once per display frame.
+  const bounds=sheet.getBoundingClientRect(),events=e.getCoalescedEvents?.();
+  if(events?.length){
+   for(const sample of events)appendPoint(d,point(sample,bounds))
+  }else appendPoint(d,point(e,bounds));
+  if(!d.frame)d.frame=requestAnimationFrame(()=>{
+   d.frame=0;
+   if(d.guide.isConnected)d.guide.querySelector('path').setAttribute('d','M'+cleanLine(smoothPen(d.points,d.mmPerPixel)).join(' '))
+  });
+  return
  }
  const lines=shapeLines(d,point(e),e.shiftKey);
  d.guide.querySelector('path').setAttribute('d',lines.map(l=>'M'+l.join(' ')).join(''))
@@ -321,10 +464,16 @@ function drawUp(d,e){
  commitStroke(d.brush,lines)
 }
 function commitStroke(kind,lines){
+ if(lines.some(line=>line.some(([x,y])=>x<0||y<0||x>pw()+.0005||y>ph()+.0005))){
+  warn('绘制笔迹超出纸张范围');return
+ }
  const item=strokeItem(kind,lines);
- if(dashed){applyEffect([item],'dash',true);return}
+ if(filled&&closedShapes.includes(kind)){
+  return applyEffect([item],dashed?'hatch_dash':'hatch',true,pattern)
+ }
+ if(dashed)return applyEffect([item],'dash',true,{dash_pitch:pattern.dash_pitch})
  if(!fitsPage([...pages[page],item]))return;
- record();pages[page].push(item);select(null)
+ record();pages[page].push(item);select(null);animateNewCards([item])
 }
 
 async function importGcode(){
@@ -353,9 +502,9 @@ async function importGcode(){
   const ok=btn('添加到本页',()=>{
    x.control.onchange();y.control.onchange();
    for(const b of items){b.x=round(b.x+Number(x.control.value));b.y=round(b.y+Number(y.control.value))}
-   d.close();discardPending();record();mode='edit';drawing=true;brush='pick';
+   d.close();discardPending();record();setCardMode(false);mode='edit';drawing=true;brush='pick';
    pages[page].push(...items);selected=pivot=items[0].id;more=items.slice(1).map(b=>b.id);
-   cardMode=false;render();toast('已导入 '+items.length+' 道笔迹，可拖动调整位置')
+   render();animateNewCards(items);toast('已导入 '+items.length+' 道笔迹，可拖动调整位置')
   },true);
   const d=dialog('导入 G-code',col(row(ui.status(items.length+' 笔'),el('span','',width+' × '+height+' mm')),preview,
    el('span','pv-muted',(placed?'已对齐本页原点。':'轨迹已居中。')+'文件零点相对纸张左上角，X 向右、Y 向下。仅添加笔迹，原点不变。'),

@@ -9,6 +9,15 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk .cluster{display:flex;align-items:center;gap:3px}
 #desk .sep{height:20px;width:1px;background:var(--pv-line);margin:0 6px}
 #desk .top{flex:none;display:flex;align-items:center;justify-content:space-between;gap:34px;background:var(--pv-panel);border-bottom:1px solid var(--pv-line);height:62px;padding:0 20px;user-select:none}
+#desk #uiLanguage{width:160px;height:34px;padding-inline:10px}
+html[lang=en] #desk .brand{font-size:0}
+html[lang=en] #desk .brand span{font-size:17px}
+html[lang=en] #desk .pv-heading h2{font-size:15px}
+html[lang=en] #desk .drawPalette .pv-button{font-size:11px}
+html[lang=en] #desk .metrics label{font-size:12px}
+html[lang=en] #desk .fileActions .pv-button{padding-inline:8px}
+html[lang=en] #desk .line>button{white-space:normal}
+@media(max-width:1000px){html[lang=en] #desk .top .line{gap:4px}}
 #desk .brand{font-size:18px;letter-spacing:.02em;white-space:nowrap;margin-right:5px}
 #desk .brand span{font-size:16px;letter-spacing:0;font-weight:600}
 #desk .top>.line:last-child,#desk .fileActions,#desk #dirty{flex:none}
@@ -157,7 +166,6 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk :is(#text,[data-copy=text]) {min-height:126px;field-sizing:content;max-height:220px}
 #desk #side:before {content:none}
 #desk #rightTools:has(#side[hidden]) .sep{display:none}
-#desk .tools #modes button[aria-pressed=true]{font-weight:550}
 #desk .rail .thumbnail .mini{overflow:hidden}
 #desk #toast{width:max-content;max-width:90vw}
 #desk #viewport:focus:not(:focus-visible){outline:none}
@@ -291,7 +299,6 @@ html,body {height:100%;margin:0;overflow:hidden}
  #desk .fileActions .ico,#desk .top .txt,#desk .top #redo,#desk .top #theme{display:flex}
  #desk .top .txt{font-size:12px}
  #desk .rail,#desk .inspect{top:91px}
- #desk #modes{order:3}
  #desk[data-mode=preview] #leftTools{flex-wrap:nowrap}
  #desk[data-mode=preview] #modes button{font-size:12px}
  #desk[data-mode=preview] #leftTools .sep{display:none}
@@ -385,7 +392,6 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk #modes button[aria-pressed],#desk :is(#formatTools,[data-copy=formatTools]) button[data-key=align]:is(:hover,[aria-pressed]){
  background:transparent;border-color:transparent;box-shadow:none
 }
-#desk .tools #modes button[aria-pressed]{font-weight:550}
 #desk :is(#formatTools,[data-copy=formatTools]) button[data-key=align]:hover{color:var(--pv-muted)}
 @media screen and (prefers-reduced-motion:no-preference){
  #desk [data-indicator]::before{transition:transform 220ms var(--pv-ease),width 220ms var(--pv-ease)}
@@ -405,17 +411,17 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk #viewport[data-wait=true]:has(.previousPaper)::before{display:none}
 
 #desk .anchorBox{fill:#527ec011;stroke:#385d9073;stroke-width:1px;stroke-dasharray:4 3;vector-effect:non-scaling-stroke}
-#desk :is(#fontList,#paperOptions){
+#desk :is(#fontList,.optionMenu){
  position:fixed;z-index:15;overflow:auto;overscroll-behavior:contain;padding:4px;
  border:1px solid var(--pv-card-line);border-radius:var(--pv-radius-menu);
  background:var(--pv-popover);color:var(--pv-ink);box-shadow:var(--pv-shadow-panel);outline:none
 }
-#desk :is(#fontList,#paperOptions) [role=option]{
+#desk :is(#fontList,.optionMenu) [role=option]{
  display:flex;align-items:center;gap:8px;cursor:pointer;min-height:32px;
  padding:4px 10px;border-radius:var(--pv-radius-well);font-size:14px
 }
-#desk :is(#fontList,#paperOptions) [aria-selected=true]::after{content:"✓";margin-left:auto}
-#desk :is(#fontList,#paperOptions) .trial{background:var(--pv-hover)}
+#desk :is(#fontList,.optionMenu) [aria-selected=true]::after{content:"✓";margin-left:auto}
+#desk :is(#fontList,.optionMenu) .trial{background:var(--pv-hover)}
 #desk .workspace{container-type:inline-size}
 #desk .foot{flex-wrap:wrap;row-gap:4px}
 @container (min-width:790px){
@@ -453,11 +459,14 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk .content .pv-card[aria-pressed=true]::after{content:"✓";font:600 12px/1 var(--pv-font-sans);background:var(--pv-ink);border-color:var(--pv-ink)}
 #desk .content .pv-card[aria-pressed=true]{border-color:var(--pv-ink);background:var(--pv-hover)}
 #desk .inspect .pv-heading button[aria-pressed=true]{background:var(--pv-hover);border-color:var(--pv-card-line)}
-#desk .content.readOnly :is(button,input,textarea,.switch){cursor:not-allowed}
-#desk .content.readOnly :is(button,input:not([type=checkbox]),.switch){opacity:.62}
-#desk .content.readOnly input[type=checkbox]{pointer-events:none}
+#desk .textTools.readOnly :is(button,input,textarea,.switch){cursor:not-allowed}
+#desk .textTools.readOnly :is(button,input:not([type=checkbox]),.switch){opacity:.62}
+#desk .textTools.readOnly input[type=checkbox]{pointer-events:none}
 #desk #paperPreset{width:100%;min-height:36px;justify-content:space-between;font-size:14px}
-#desk #paperOptions{inset:auto;margin:0}
+#desk .optionMenu{inset:auto;margin:0}
+#desk #originStepOptions [role=option]{font-size:12px;padding-inline:5px;gap:2px}
+#desk #uiLanguage,#desk #originStep{justify-content:space-between}
+#desk #originStep{min-height:var(--pv-control-size);padding-inline:6px;gap:2px}
 #desk .dialogWarning:popover-open{position:fixed;inset:auto;margin:0;border:0}
 #desk .simulation,#desk .simulation .block{gap:8px}
 #desk .simulationSliders{display:grid;grid-template-rows:1fr;opacity:1}
@@ -506,9 +515,31 @@ html,body {height:100%;margin:0;overflow:hidden}
 
 #desk #fileName{min-width:0;margin-inline-start:6px;font-size:13px}
 #desk #files{flex:none}
-#desk #editModes{position:relative;isolation:isolate;box-shadow:none}
+#desk :is(#editModes,#modes):not([hidden]):not(:empty){
+ display:grid;grid-template-columns:repeat(2,1fr);position:relative;isolation:isolate;
+ box-shadow:none;flex:none
+}
+#desk :is(#editModes,#modes):not(:empty)::before{
+ content:"";position:absolute;pointer-events:none;z-index:-1;inset:2px auto 2px 2px;
+ width:calc(50% - 3px);box-sizing:border-box;background:var(--pv-card);
+ border:1px solid var(--pv-card-line);border-radius:var(--pv-radius-well);box-shadow:var(--pv-shadow-button)
+}
+#desk :is(#editModes,#modes):has(>button:last-child[aria-pressed=true])::before{transform:translateX(calc(100% + 2px))}
+#desk .tools :is(#editModes,#modes) button[aria-pressed]{
+ background:transparent;box-shadow:none;border-color:transparent;transform:none;
+ display:flex;align-items:center;justify-content:center;white-space:nowrap;font-weight:500;
+ height:27px;min-block-size:27px;line-height:1;inline-size:100%
+}
+#desk #preview .txt{min-width:2em;text-align:center}
+html[lang=en] #desk #preview .txt{min-width:4em}
+@media(prefers-reduced-motion:no-preference){
+ #desk :is(#editModes,#modes)::before{transition:transform 220ms var(--pv-ease)}
+}
 #desk #editModes button{padding-inline:9px;font-size:13px}
-#desk #editModes[data-indicator] button{background:transparent;box-shadow:none;border-color:transparent}
+@container (min-width:721px){
+ #desk :is(#editModes,#modes):not(:empty){inline-size:160px}
+ #desk .tools :is(#editModes,#modes) button[aria-pressed]{padding-inline:5px;font-size:13px}
+}
 #desk #gridSize{font-size:12px;padding-inline:4px}
 #desk #toggleGrid[aria-pressed=true],#desk .drawPalette button[aria-pressed=true]{
  background:var(--pv-hover);color:var(--pv-ink);border-color:var(--pv-card-line)
@@ -521,22 +552,36 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk .content .pv-card[aria-current=true]{border-color:var(--pv-ink);background:var(--pv-hover)}
 #desk .drawPalette{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
 #desk .rubberRing{position:absolute;pointer-events:none;border:1px solid #bd4237;border-radius:50%;background:#ff776422;z-index:5}
-#desk .radiusField{width:92px;min-width:0;transition:width .2s,opacity .2s,transform .2s}
-@media(prefers-reduced-motion:reduce){#desk .radiusField{transition:none}}
-#desk .radiusField input{width:100%;min-width:0}
-#desk .radiusField[inert]{width:0;opacity:0;transform:translateX(-8px);overflow:hidden}
+#desk .stepper{
+ display:grid;grid-template-rows:16px 1fr 16px;place-items:center;box-sizing:border-box;
+ background:var(--pv-card);border:1px solid var(--pv-card-line);border-radius:10px;
+ width:44px;height:56px;flex:none;min-width:0;overflow:hidden;color:var(--pv-ink)
+}
+#desk .stepper:focus-within{border-color:var(--pv-ink)}
+#desk .stepper button,#desk .stepper input{
+ display:grid;place-items:center;background:none;color:inherit;border:0;outline:0;padding:0;
+ font:inherit;font-size:13px;text-align:center;width:100%;height:100%;min-width:0;min-height:0;appearance:textfield
+}
+#desk .stepper button{cursor:pointer;color:var(--pv-muted)}
+#desk .stepper button:is(:hover,:focus-visible){color:var(--pv-ink);background:var(--pv-hover)}
+#desk .stepper button .ico{width:14px;height:14px}
+#desk .stepper button:first-child .ico{transform:rotate(180deg)}
+#desk .stepper input::-webkit-inner-spin-button,#desk .stepper input::-webkit-outer-spin-button{appearance:none;margin:0}
+#desk .stepper[inert]{width:0;opacity:0;translate:-5px 0;border-width:0}
+@media(prefers-reduced-motion:no-preference){
+ #desk .stepper{transition:width .19s var(--pv-ease),opacity .17s,translate .19s var(--pv-ease)}
+}
 #desk [id^=brush-][aria-pressed=true]{background:var(--pv-hover);border-color:var(--pv-card-line)}
 #desk .actionSlot{display:flex;gap:3px;align-items:center;justify-content:flex-end;max-width:104px;opacity:1;transform:translateX(0)}
-#desk .actionSlot:not(:has(>button:nth-child(3))){max-width:60px}
-#desk #singleActions.actionSlot[inert],#desk #actions .actionSlot[inert]{max-width:0;opacity:0;transform:translateX(10px);pointer-events:none;overflow:clip}
+#desk .actionSlot:not([inert]):not(:has(>button:nth-child(3))){max-width:60px}
+#desk .actionSlot[inert]{max-width:0;opacity:0;transform:translateX(10px);pointer-events:none;overflow:clip}
 #desk #singleActions.actionSlot[inert]{transform:translateX(18px)}
-#desk #actions .selectAllSlot:not([inert]){max-width:30px}
 #desk #selectAllStrokes[aria-pressed=true]{background:var(--pv-hover);border-color:var(--pv-card-line)}
 #desk .brushTools{gap:3px;overflow:clip}
 #desk .brushTools>.pv-button{display:flex;flex:1 1 0;min-width:42px;flex-direction:column;gap:6px;min-height:56px;padding:7px 1px;font-size:12px}
 #desk .brushTools .actionSlot{flex:none;overflow:clip}
 #desk .brushTools .actionSlot .pv-button{min-width:28px;width:28px;padding:3px}
-#desk .brushTools .radiusField{flex:none}
+
 @media (prefers-reduced-motion:no-preference){
  #desk .content button.pv-card[data-block]{
   transition:padding-left 220ms var(--pv-ease),background-color 160ms,border-color 160ms,transform 130ms var(--pv-ease)
@@ -549,9 +594,64 @@ html,body {height:100%;margin:0;overflow:hidden}
  display:flex;flex-direction:column;gap:6px;inline-size:auto;min-height:56px;
  padding:7px 2px;font-size:12px;color:var(--pv-muted)
 }
-#desk .drawPalette.drawEffects{grid-template-columns:repeat(5,minmax(0,1fr));gap:2px}
+#desk .drawPalette.drawEffects{grid-template-columns:repeat(4,minmax(0,1fr));gap:2px}
+#desk .drawPalette.patterns{display:flex;align-items:center;gap:3px}
+#desk .patterns .pv-button{flex:0 1 24%;min-width:42px;height:56px;padding-inline:0}
+#desk .patterns #hatch[inert]{opacity:0;translate:-8px 0;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){
+ #desk .patterns #hatch{transition:opacity 170ms ease,translate 210ms var(--pv-ease),background-color 160ms}
+ @starting-style{#desk .patterns #hatch:not([inert]){opacity:0;translate:-8px 0}}
+}
+#desk .patterns .stepper{flex-shrink:1}
+#desk .routeLayer{pointer-events:none;background:white}
+#desk #modes.group:not(:empty){grid-template-columns:repeat(3,minmax(0,1fr));inline-size:228px}
+#desk #modes.group:not(:empty)::before{width:calc((100% - 8px)/3)}
+#desk #modes.group:has(>button:nth-child(2)[aria-pressed=true])::before{transform:translateX(calc(100% + 2px))}
+#desk #modes.group:has(>button:last-child[aria-pressed=true])::before{transform:translateX(calc(200% + 4px))}
+#desk .tools #modes.group button[aria-pressed]{padding-inline:2px;min-width:0;font-size:13px}
+@container (max-width:720px){
+ #desk #modes.group:not(:empty){inline-size:174px}
+ #desk .tools #modes.group button[aria-pressed]{font-size:12px}
+}
 #desk .drawEffects .pv-button{font-size:11px;min-height:50px;padding-inline:0}
-#desk #actions .pv-button{min-inline-size:28px;padding-inline:3px}
+/* A fixed right edge keeps the multi-select trigger in place for every list. */
+#desk .inspect .pv-heading{flex-wrap:nowrap;gap:4px}
+#desk .textTools{display:flex;flex-direction:column;gap:inherit}
+#desk .textTools>*{flex:none}
+#desk .panelActions[data-state=text] :is(#lockBlock,#multiCopy,#delete){translate:var(--pitch) 0}
+#desk #actions{flex:none}
+#desk #actions .pv-button{inline-size:28px;min-inline-size:28px;block-size:32px;min-block-size:32px;padding:0}
+#desk #actions .pv-button:active{transform:none}
+#desk .panelActions{--pitch:31px;display:flex;gap:3px;align-items:center}
+#desk .panelActions button[inert]{opacity:0;translate:12px 0;pointer-events:none}
+#desk .panelActions[data-state=drawing] #lockBlock{translate:calc(3 * var(--pitch)) 0}
+#desk .panelActions #multiSelect{translate:none}
+@media(prefers-reduced-motion:no-preference){
+ #desk .panelActions button{transition:translate 210ms var(--pv-ease),opacity 170ms ease,background-color 160ms}
+ @starting-style{
+  #desk .panelActions[data-state=batch] button:not(#multiSelect){opacity:0;translate:12px 0}
+ }
+}
+#desk .pv-dialog.settingsDialog{max-width:490px;max-height:min(740px,94vh)}
+#desk .settingsDialog .pv-body{padding:15px 18px;min-height:0;scrollbar-width:thin}
+#desk .settingsGroups{display:grid;gap:17px}
+#desk .settingSection h3{margin:0 0 7px 2px;font-size:13px;font-weight:650}
+#desk .settingRows{border:1px solid var(--pv-line);border-radius:var(--pv-radius-card);background:var(--pv-card)}
+#desk .settingRows> :is(.line,.stack){
+ display:flex;flex-direction:row;align-items:center;justify-content:space-between;
+ margin:0 12px;min-height:43px;gap:10px;font-size:14px;padding-block:5px
+}
+#desk .settingLink{appearance:none;border:0;font:inherit}
+#desk .settingRows>*+*{border-top:1px solid var(--pv-line)}
+#desk .settingsFooter .pv-button{white-space:nowrap}
+#desk .settingsDialog .settingRows .dim input{width:100%}
+#desk .settingRows .dim{width:106px;flex:none}
+#desk .settingRows .dim input{min-height:31px}
+#desk .settingRows .settingLink{width:calc(100% - 24px);padding-inline:0;background:none;color:inherit;cursor:pointer}
+#desk .settingLink small{font-size:13px;margin-left:auto}
+#desk .settingLink .ico{width:14px;height:14px;color:var(--pv-muted)}
+#desk .settingLink:hover small,#desk .settingLink:hover .ico{color:var(--pv-ink)}
+#desk .settingsFooter{border-top:1px solid var(--pv-line);padding:12px 18px;flex:none}
 #desk[data-drawing=true] #viewport[data-over-selection=true] #sheet{cursor:move}
 #desk .importPreview{align-self:center;max-width:100%;max-height:26vh;height:200px;background:white;box-shadow:var(--pv-shadow-card)}
 #desk .shortcutKey{width:150px;text-align:center;cursor:pointer}

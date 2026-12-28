@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 import re
 
 from .core import PaperInkError, _finite
@@ -11,6 +12,29 @@ from .core import PaperInkError, _finite
 MAX_ITEMS = 5000
 MAX_POINTS = 150000
 KINDS = ("pen", "polyline", "line", "rect", "ellipse", "triangle", "arrow", "gcode")
+
+
+FILLABLE = ("rect", "ellipse", "triangle")
+PATTERN_LIMITS = {"dash_pitch": (1, 20), "hatch_pitch": (.5, 15), "hatch_angle": (0, 180)}
+
+
+# Keep old projects readable without changing their plotted geometry.
+MIN_PITCH = {"dash_pitch": 2.5, "hatch_pitch": 1.0}
+
+
+def pattern_options(values, *, stored=False):
+    if not isinstance(values, dict) or not values.keys() <= PATTERN_LIMITS.keys():
+        raise PaperInkError("绘迹参数无效")
+    result = {}
+    for key, value in values.items():
+        lo, hi = PATTERN_LIMITS[key]
+        if not stored:
+            lo = MIN_PITCH.get(key, lo)
+        value = _finite(value, "绘迹参数")
+        if not lo <= value <= hi:
+            raise PaperInkError("绘迹参数超出范围")
+        result[key] = round(value, 3)
+    return result
 
 
 def checked_drawings(records, size, seen):
@@ -54,9 +78,13 @@ def checked_drawings(records, size, seen):
             lines.append(line)
         item = dict(id=key, kind=b["kind"], x=x, y=y, w=w, h=h,
                     locked=locked, dashed=dashed, paths=lines)
+        item.update(pattern_options({k: b[k] for k in PATTERN_LIMITS if k in b}, stored=True))
+        filled = "hatch_pitch" in item
+        if filled and (b["kind"] not in FILLABLE or "solid_paths" not in b):
+            raise PaperInkError("填充需要闭合轮廓")
         if "solid_paths" in b:
-            if not dashed:
-                raise PaperInkError("只有虚线可附带实线轨迹")
+            if not dashed and not filled:
+                raise PaperInkError("只有虚线或填充可附带实线轨迹")
             source = checked_drawings([dict(id=key, kind=b["kind"], x=x, y=y,
                                             paths=b["solid_paths"])], size, set())[0]
             originals += sum(map(len, source["paths"]))
@@ -193,15 +221,43 @@ def erase_drawings(items, size, points, radius):
     return checked_drawings(result, size, set())
 
 
-def dashed_paths(lines, limit):
-    """Three millimetres down, two up, preserving corners across segment boundaries."""
+def hatch_paths(outline, pitch, angle, limit):
+    """Intersect parallel scan lines with the original closed polygon in paper mm."""
+    if len(outline) != 1 or len(outline[0]) < 4 or outline[0][0] != outline[0][-1]:
+        raise PaperInkError("填充需要闭合轮廓")
+    radians = math.radians(angle)
+    dx, dy = math.cos(radians), -math.sin(radians)
+    points = [(x*dx+y*dy, y*dx-x*dy) for x, y in outline[0]]
+    low, high = min(v for _, v in points), max(v for _, v in points)
+    count = max(1, int((high-low)/pitch))
+    start = (low+high-(count-1)*pitch)/2
+    if count > limit//2 or count*len(points) > 4_000_000:
+        raise PaperInkError("填充过密，请增大间距")
+    result = []
+    for i in range(count):
+        v = start+i*pitch
+        hits = sorted(x+(u-x)*(v-y)/(w-y) for (x, y), (u, w) in zip(points, points[1:])
+                      if y <= v < w or w <= v < y)
+        for a, b in zip(hits[::2], hits[1::2]):
+            segment = [[round(t*dx-v*dy, 3), round(t*dy+v*dx, 3)] for t in (a, b)]
+            if segment[0] != segment[1]:
+                result.append(segment[::-1] if len(result)%2 else segment)
+                if len(result)*2 > limit:
+                    raise PaperInkError("填充过密，请增大间距")
+    if not result:
+        raise PaperInkError("填充需要闭合轮廓")
+    return result
+
+
+def dashed_paths(lines, limit, pitch=5):
+    """Keep the original 3:2 ink to travel ratio across segment boundaries."""
     out = []
     for line in lines:
         if len(line) == 1:
             out.append(line)
             limit -= 1
             continue
-        on, left, current = True, 3., [line[0]]
+        on, left, current = True, pitch*.6, [line[0]]
         for (x, y), (u, v) in zip(line, line[1:]):
             dx, dy = u-x, v-y
             length = math.hypot(dx, dy)
@@ -219,7 +275,7 @@ def dashed_paths(lines, limit):
                         limit -= len(current)
                     current = [point]
                     on = not on
-                    left = 3. if on else 2.
+                    left = pitch*(.6 if on else .4)
                 if limit < 0:
                     raise PaperInkError("虚线分段后超过 15 万个坐标点")
         if on and len(current) > 1:
@@ -228,13 +284,14 @@ def dashed_paths(lines, limit):
     return out
 
 
-def transform_drawings(items, size, effect):
+def transform_drawings(items, size, effect, parameters=None):
     """Transform around the common centre. Reject the entire edit on failure."""
     if not items or any(b["locked"] for b in items):
         raise PaperInkError("请选择未锁定的绘迹")
     turns = {"left": lambda x, y: (y, -x), "right": lambda x, y: (-y, x),
              "flip_x": lambda x, y: (-x, y), "flip_y": lambda x, y: (x, -y)}
-    if effect not in (*turns, "dash", "solid"):
+    params = pattern_options({} if parameters is None else parameters)
+    if effect not in (*turns, "dash", "solid", "hatch", "hatch_dash", "clear_hatch", "pattern"):
         raise PaperInkError("未知绘迹效果")
     cx = (min(b["x"] for b in items) + max(b["x"]+b["w"] for b in items))/2
     cy = (min(b["y"] for b in items) + max(b["y"]+b["h"] for b in items))/2
@@ -251,15 +308,34 @@ def transform_drawings(items, size, effect):
                 if key in b:
                     b[key] = [[[round(u-ox, 3), round(v-oy, 3)] for u, v in
                                (turn(x, y) for x, y in line)] for line in b[key]]
-        elif effect == "dash" and not b["dashed"]:
-            b["solid_paths"] = b["paths"]
-            b["paths"] = dashed_paths(b["paths"], remaining)
-            b["dashed"] = True
-        elif effect == "solid" and b["dashed"]:
-            if "solid_paths" not in b:
+            if "hatch_pitch" in b:
+                angle = b.get("hatch_angle", 45)
+                b["hatch_angle"] = (angle+90 if effect in ("left", "right") else -angle) % 180
+        else:
+            if b["dashed"] and "solid_paths" not in b:
                 raise PaperInkError("旧版虚线没有保留完整轨迹，无法还原实线")
-            b["paths"] = b.pop("solid_paths")
-            b["dashed"] = False
+            outline = b.pop("solid_paths", b["paths"])
+            b["dashed"] = effect in ("dash", "hatch_dash") or (b["dashed"] and effect != "solid")
+            if effect in ("hatch", "hatch_dash"):
+                b.setdefault("hatch_pitch", 3)
+                b.setdefault("hatch_angle", 45)
+            if effect == "clear_hatch":
+                b.pop("hatch_pitch", None)
+                b.pop("hatch_angle", None)
+            lines = outline
+            if "hatch_pitch" in b:
+                if b["kind"] not in FILLABLE:
+                    raise PaperInkError("填充需要闭合轮廓")
+                b.update({k: v for k, v in params.items() if k.startswith("hatch_")})
+                lines = outline + hatch_paths(outline, b["hatch_pitch"], b.get("hatch_angle", 45), remaining)
+            if b["dashed"]:
+                b["dash_pitch"] = params.get("dash_pitch", b.get("dash_pitch", 5))
+                lines = dashed_paths(lines, remaining, b["dash_pitch"])
+            else:
+                b.pop("dash_pitch", None)
+            if lines is not outline:
+                b["solid_paths"] = outline
+            b["paths"] = lines
         remaining -= sum(map(len, b["paths"]))
         result.append(b)
     return checked_drawings(result, size, set())
@@ -292,7 +368,9 @@ def read_strokes(path):
         for key, token in _WORD.findall(line):
             if len(token) > 20:
                 raise PaperInkError(error)
-            value = _finite(float(token), "G-code 参数")
+            value = Decimal(token)
+            if abs(value) >= 10**7:
+                raise PaperInkError(error)
             if key == "G" and value in (0, 1, 4, 21, 90, 91):
                 if value in codes:
                     raise PaperInkError(error)
@@ -323,14 +401,21 @@ def read_strokes(path):
             raise PaperInkError(error)
         has_z |= z
         moves.append((n, motion, absolute, fields))
-    x = y = z = 0
+    # Keep modal coordinates exact. Quantize only the vertices stored in PLX.
+    def vertex(x, y):
+        return [float(round(v, 3)) for v in (x, y)]
+
+    x = y = z = Decimal(0)
     strokes, active = [], None
     count = 0
     for n, motion, absolute, fields in moves:
         def target(axis, old):
             if axis not in fields:
                 return old
-            return round(_finite(fields[axis] + (0 if absolute else old), "轨迹位置"), 3)
+            value = fields[axis] if absolute else old + fields[axis]
+            if abs(value) >= 10**7:
+                raise PaperInkError(f"第 {n} 行轨迹位置超出范围")
+            return value
 
         if "Z" in fields:
             z = target("Z", z)
@@ -339,7 +424,7 @@ def read_strokes(path):
             if not z:
                 active = None
             elif active is None:
-                active = [[x, y]]
+                active = [vertex(x, y)]
                 strokes.append(active)
                 count += 1
         else:
@@ -348,12 +433,12 @@ def read_strokes(path):
                 if z:
                     raise PaperInkError(f"第 {n} 行在落笔时快速移动，无法判断笔迹")
                 active = None
-            elif (z or not has_z) and (a, b) != (x, y):
+            elif (z or not has_z) and vertex(a, b) != vertex(x, y):
                 if active is None:
-                    active = [[x, y]]
+                    active = [vertex(x, y)]
                     strokes.append(active)
                     count += 1
-                active.append([a, b])
+                active.append(vertex(a, b))
                 count += 1
             x, y = a, b
         if len(strokes) > MAX_ITEMS or count > MAX_POINTS:

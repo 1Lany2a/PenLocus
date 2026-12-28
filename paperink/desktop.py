@@ -73,7 +73,7 @@ def page_html():
     except (KeyError, OSError):
         pass
     scripts = []
-    for name in ("components.css", "editor.css", "components.js", "editor.js", "drawing.js", "workspace.js", "desktop.js", "tips.js"):
+    for name in ("components.css", "editor.css", "locale.js", "components.js", "editor.js", "drawing.js", "workspace.js", "desktop.js", "tips.js"):
         data = (UI / name).read_text("utf-8")
         if name.endswith(".js"):
             digest = hashlib.sha256(data.encode("utf-8")).digest()
@@ -288,7 +288,7 @@ class Session:
             if op == "eraseDrawings":
                 from .drawing import erase_drawings
                 return erase_drawings(drawings, size, state["points"], state["radius"])
-            return transform_drawings(drawings, size, state["effect"])
+            return transform_drawings(drawings, size, state["effect"], state.get("parameters"))
         if op == "importGcode":
             path = self.pick("gcode")
             return read_strokes(path) if path else None
@@ -329,6 +329,10 @@ class Session:
                 result.append(dict(lines=lines, **ink_data(data)))
             return result
         doc = self.snapshot(state, single=op != "save")
+        if op == "pathPreview":
+            # Use the writer's stroke order in page coordinates, even before calibration.
+            strokes = doc._pen_down_paths(p, serpentine=state["options"].get("serpentine", False))
+            return [stroke["points_mm"] for stroke in strokes]
         if op == "save":
             return self.save(doc, p)
         if op == "pdf":
@@ -449,6 +453,12 @@ def window_action(window, action):
         raise PaperInkError("窗口操作无效")
 
 
+def quit_prompt(settings):
+    if settings.get("language") == "en":
+        return "Discard unsaved changes and quit?"
+    return "有未保存的修改，确定放弃并退出？"
+
+
 def launch(root, *, on_start=None, hidden=False):
     import ctypes
     import webview
@@ -461,7 +471,7 @@ def launch(root, *, on_start=None, hidden=False):
     window = webview.create_window(TITLE, html=page_html(), width=1380, height=880,
                                    min_size=(760, 560), hidden=hidden, text_select=True,
                                    frameless=True, easy_drag=False,
-                                   localization={"global.quitConfirmation": "有未保存的修改，确定放弃并退出？"})
+                                   localization={"global.quitConfirmation": quit_prompt(read_preferences("settings"))})
     worker = ThreadPoolExecutor(max_workers=1)
     session = Session(GlyphCatalog(preferred_font_asset(root)), lambda *args: choose(window, *args),
                       theme_path().parent / "fonts")
@@ -476,6 +486,7 @@ def launch(root, *, on_start=None, hidden=False):
                 return {"data": dict(settings=read_preferences("settings"), panels=panels)}
             if op == "settings":
                 write_preferences("settings", state)
+                window.localization["global.quitConfirmation"] = quit_prompt(state)
                 return {"data": True}
             if op == "panels":
                 if not all(type(state.get(k)) is bool for k in ("rail", "side")):

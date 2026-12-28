@@ -14,7 +14,7 @@ const commands={
 };
 const defaultKeys=Object.fromEntries(Object.entries(commands).map(([k,v])=>[k,v[1]]));
 const validKey=k=>typeof k==='string'&&/^Ctrl\+(Shift\+)?[A-Z0-9]$/.test(k)&&!/[ACVXYZ]$/.test(k);
-let settings={snake:false,back:false,dwell:false,exportDefaults:false,paper:[210,297],grid:true,spacing:5,keys:{...defaultKeys},guided:false,hints:true};
+let settings={language:'zh-CN',snake:false,back:false,dwell:false,exportDefaults:false,paper:[210,297],grid:true,spacing:5,keys:{...defaultKeys},guided:false,hints:true};
 let panelWrite=Promise.resolve();
 function rememberPanels(){
  const state={rail:railOpen,side:sideOpen};
@@ -23,6 +23,8 @@ function rememberPanels(){
 async function initializeWorkspace(){
  try{
   const data=await requestNative('preferences',{}),p=data.settings,panels=data.panels;
+  if(p.language==='en')settings.language='en';
+  localeUI.set(settings.language);
   if(typeof panels.rail==='boolean')railOpen=panels.rail;
   if(typeof panels.side==='boolean')sideOpen=panels.side;
   for(const k of ['grid','guided','hints','snake','back','dwell','exportDefaults'])if(typeof p[k]==='boolean')settings[k]=p[k];
@@ -73,22 +75,37 @@ function keySettings(draft){
  }
  show()
 }
+function settingSection(name,...rows){
+ return el('section','settingSection',el('h3','',name),el('div','settingRows',...rows))
+}
+function settingLink(title,value,action){
+ const button=btn('',action);
+ button.className='line settingLink';button.dataset.action=title;
+ button.append(el('span','',title),el('small','pv-muted',value),icon('right'));
+ return button
+}
 $('settingsBtn').onclick=()=>{
  const draft=structuredClone(settings);
- const paper=choice('paper','默认纸张大小',paperLabel(...draft.paper),()=>{
+ const paper=settingLink('默认纸张大小',paperLabel(...draft.paper),()=>{
   const update=size=>{draft.paper=size;paper.querySelector('small').textContent=paperLabel(...size)};
   paperDialog(true,update,draft.paper)
  });
  const size=dimension('默认网格间距',draft.spacing,1,100,v=>draft.spacing=v);
- const d=dialog('设置',col(
-  paper,choice('keys','快捷键','自定义常用操作，查看鼠标与键盘操作',()=>keySettings(draft)),
-  row('绘制时默认显示网格',toggle('默认显示网格',draft.grid,v=>draft.grid=v)),size,
-  row('悬停显示功能提示',toggle('功能提示',draft.hints,v=>draft.hints=v)),
-  rule(),el('strong','','G-code 导出默认值'),
-  ...[['snake','弓形书写'],['back','完成后抬笔回到起点'],['dwell','单点停留']].map(([key,name])=>
-   row(name,toggle(name,draft[key],v=>{draft[key]=v;draft.exportDefaults=true}))),
-  rule(),row(btn('重播新手指导',()=>apply(true)),btn('保存设置',()=>apply(false),true))
+ const language=optionPicker('uiLanguage','界面语言',[['zh-CN','简体中文'],['en','English']],draft.language,v=>draft.language=v);
+ const exports=[['snake','弓形书写'],['back','完成后抬笔回到起点'],['dwell','单点停留']];
+ const d=dialog('设置',el('div','settingsGroups',
+  settingSection('界面与操作',
+   row('界面语言',language),
+   row('悬停显示功能提示',toggle('功能提示',draft.hints,v=>draft.hints=v)),
+   settingLink('快捷键','自定义',()=>keySettings(draft))),
+  settingSection('纸张与绘制',paper,
+   row('绘制时默认显示网格',toggle('默认显示网格',draft.grid,v=>draft.grid=v)),size),
+  settingSection('G-code 导出默认值',...exports.map(([key,name])=>
+   row(name,toggle(name,draft[key],v=>{draft[key]=v;draft.exportDefaults=true}))))
  ));
+ d.classList.add('settingsDialog');
+ d.append(el('footer','line between settingsFooter',
+  btn('重播新手指导',()=>apply(true)),btn('保存设置',()=>apply(false),true)));
  async function apply(tour){
   if(d.inert)return;
   size.control.onchange();
@@ -97,7 +114,12 @@ $('settingsBtn').onclick=()=>{
    await requestNative('settings',draft);
    if(draft.grid!==settings.grid)grid=draft.grid;
    if(draft.spacing!==settings.spacing)spacing=draft.spacing;
-   settings=draft;syncDrawingTools();d.close();
+   const switched=settings.language!==draft.language;
+   settings=draft;d.close();
+   if(switched){
+    localeUI.set(settings.language);
+    requestAnimationFrame(()=>{syncDrawingTools();sync();window.dispatchEvent(new Event('resize'))})
+   }else syncDrawingTools();
    if(tour)startTour();else toast('设置已保存')
   }catch(error){d.inert=false;warn(error.message,d)}
  }
@@ -126,7 +148,7 @@ function startTour(){
   ['editModes','文本和绘制','两类笔迹可以叠加。绘制模式下左键画线，右键单击选中，用右上角网格辅助定位。'],
   ['drawPalette','绘制工具','左键画一笔，右键单击选中，再右击可打开菜单。拖动已选绘迹可整体移动，选择工具可框选多笔。'],
   ['gridTools','辅助网格','点击网格图标显示或隐藏辅助线，点击间距可调整疏密。预览和导出时会隐藏网格。'],
-  ['inspect','笔迹与属性','点击空白处查看本页笔迹。选中文字可改字体和间距，选中绘迹可旋转、翻转或改为虚线。'],
+  ['inspect','笔迹与属性','文本模式可先设置字体再拉出书写区。绘制模式可选择形状和效果。开启多选后，单击底稿或卡片即可增减选择。'],
   ['scale','缩放和面板','缩放、恢复实际大小或让整张纸适合窗口。工具栏两端可收起侧栏。'],
   ['history','撤销和重做','文字和绘图共用编辑历史。撤销后可以重做。'],
   ['theme','主题','切换深浅主题，下次启动会保留选择。'],
