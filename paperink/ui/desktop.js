@@ -86,8 +86,9 @@ function openDocument(op,args={}){
  return perform(async()=>{
   const data=await requestNative(op,args);
   if(!data)return;
+  finishPolyline(true);
   drawing=false;grid=settings.grid;spacing=settings.spacing;
-  cardMode=false;cardLimit=100;lastProblem="";$('canvasWarning').classList.remove('visible');
+  setCardMode(false);textDefaults=newTextDefaults();cardLimit=100;lastProblem="";$('canvasWarning').classList.remove('visible');
   pendingBox=null;previousPaper?.remove();previousPaper=null;
   source={version:data.version,images:new Map(),blank:data.blank,fontErrors:data.fontErrors};
   sizes=data.sizes;pages=data.pages;anchors=data.anchors;page=data.first;
@@ -172,7 +173,13 @@ async function typeset(){
    if(mode==='preview'&&pages[i].some(b=>layout(b).overflow)){mode='edit';ready();return}
    if(!drag){
     paint();sync();
-    if(mode==='edit'&&(!selected||cardMode))inspect();
+    if(mode==='edit'&&!drawing){
+     for(const item of blocks){
+      const card=$('content').querySelector('[data-block="'+item.id+'"]');
+      const live=pages[i].find(b=>b.id===item.id);
+      if(card&&live)card.dataset.state=layout(live).overflow?'pending':'normal'
+     }
+    }
     if(mode==='anchor'&&anchor)drawLens(anchor,$('lens'))
    }
   }else mini(i)

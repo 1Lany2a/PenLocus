@@ -41,7 +41,7 @@ const buttonNotes={
  undo:['撤销','恢复到上一次编辑前的状态，包括刚删除的书写区。','Ctrl + Z'],
  redo:['重做','重新执行刚刚撤销的编辑操作。','Ctrl + Y'],
  toggleRail:['页面缩略图','显示或收起左侧页面列表，点击缩略图可直接跳页。'],
- side:['属性面板','显示或收起右侧面板，查看本页笔迹或调整所选内容。'],
+ side:['属性面板','显示或收起当前模式的编辑工具和卡片列表。'],
  '锁定书写区':['锁定书写区','保护所选书写区的文字、排版、位置和尺寸，解锁后才能修改或删除。'],
  '解锁书写区':['解锁书写区','解除所选书写区的保护，恢复编辑、移动和删除操作。'],
  '纸张预设':['纸张预设','选择常见纸张规格，或在下方按毫米输入实测宽高。'],
@@ -59,6 +59,7 @@ const buttonNotes={
  '删除书写区':['删除书写区','从本页移除选中的书写区及其文字，可按 Ctrl + Z 撤销。','Delete'],
  '换一组笔迹':['换一组笔迹','按当前强度重新生成所选书写区的手写变化，保留文字和位置。'],
  '叠加预览':['叠加预览','将手写笔迹叠在 PDF 底稿上，检查填写位置是否对齐。'],
+ '书写路径':['书写路径','浅色为抬笔空移，深色为落笔书写。标定后可查看起点空移。'],
  '纯墨迹':['纯墨迹','隐藏原始底稿，只看本页新增笔迹和原点参考标记。'],
  '打开工程':['打开工程','选择已保存的工程文件，按提示加载与它匹配的 PDF。'],
  '新建填写层':['新建填写层','保留当前底稿，清空全部文字、绘制笔迹和标定记录。'],
@@ -87,8 +88,13 @@ const buttonNotes={
  '写后回程':['写后回程','选择书写完成后是否抬笔返回起点。']
 };
 function describeControl(t){
- const note=controlNote(t);
+ let note=controlNote(t);
  if(!note)return;
+ if(localeUI.english()){
+  const name=localeUI.translate(note[0]),desc=localeUI.translate(note[1]);
+  const title=t.matches('.fontCard')?note[0]:/[一-龥]/.test(name)?'PenLocus':name;
+  note=[title,/[一-龥]/.test(desc)?(t.disabled?'Unavailable in the current mode.':title):desc,note[2]]
+ }
  const id=({originBtn:'origin',importBtn:'import',projectBtn:'open',textMode:'mode',drawMode:'mode',
   '导入 PDF':'import','打开工程':'open','创建副本':'duplicate','空白底稿':'blank'})[t.id||t.dataset.action]||t.id;
  if(Object.hasOwn(settings.keys,id)&&!t.disabled&&mode!=='anchor'&&!(id==='preview'&&mode==='preview'))
@@ -96,8 +102,16 @@ function describeControl(t){
  return note
 }
 function controlNote(t){
- const id=t.id,dlg=t.closest('dialog'),title=dlg?.getAttribute('aria-label')||'';
- const text=t.dataset.action||t.textContent.trim();
+ const step=t.closest('.stepper')?.dataset.stepper;
+ if(step)return {
+  rubberSize:['橡皮半径','滚轮或上下按钮调节半径，范围 0.1–50 mm。'],
+  dashPitch:['虚线周期','每段虚线与空隙的总长，范围 2.5–20 mm。数值越小越密。'],
+  hatchPitch:['填充间距','相邻填充线的距离，范围 1–15 mm。数值越小越密。'],
+  hatchAngle:['填充角度','相对纸面水平线逆时针旋转，范围 0–180°。']
+ }[step];
+ if(t.id==='hatch')return ['填充','沿闭合形状内部绘制平行线，可与虚线叠加。'];
+ const id=t.id,dlg=t.closest('dialog'),title=localeUI.original(dlg,'aria-label');
+ const text=t.dataset.action||localeUI.original(t);
  if(id==='selectAllStrokes')return t.getAttribute('aria-pressed')==='true'?['取消全选','清空全部勾选，保持多选模式。']:['全选','选中当前列表的全部笔迹，包括尚未展开的卡片。'];
  if(id==='brush-eraser')return ['橡皮','单击或拖动擦除未锁定的绘迹，在右侧滚动调节半径。'];
  if(id==='brush-polyline')return ['折线','左键逐点连接，右键或点击纸外结束，Esc 取消。'];
@@ -116,7 +130,7 @@ function controlNote(t){
   const n=Number(t.lastElementChild.textContent);
   return ['第 '+n+' 页','切换到第 '+n+' 页，查看该页的 '+(pages[n-1]?.length||0)+' 项笔迹。']
  }
- if(id==='multiSelect')return cardMode||more.length?['退出多选','取消卡片选择并返回本页笔迹列表。']:['多选笔迹','勾选多张卡片，一次锁定、解锁或删除所选笔迹。'];
+ if(id==='multiSelect')return cardMode||more.length?['退出多选','清空选择并退出多选，绘制模式会恢复之前的工具。']:['多选笔迹','单击底稿上的笔迹或右侧卡片，批量锁定、复制或删除。'];
  if(id==='paperBtn')return ['更改纸张大小',mode==='edit'?'按实物设置本页宽高，书写区保持原来的毫米位置。':'返回编辑模式后可设置当前页的纸张宽高。'];
  if(id==='applyPaper')return text==='新建'?['新建空白底稿','按指定宽高新建一页空白底稿。']:['应用纸张大小','更新本页尺寸并清除本页原点，请重新核对位置。'];
  if(text==='取消'&&dlg?.querySelector('#paperWidth'))return ['取消','关闭纸张设置，保留当前底稿和尺寸。'];
@@ -127,19 +141,21 @@ function controlNote(t){
  }
  if(t.matches('button[data-block][aria-label]'))return ['已锁定','查看这个书写区的属性，解锁后才能编辑或删除。'];
  if(t.matches('.fontCard'))return [t.getAttribute('aria-label'),'选择这款字体进行对比，预览不会更改正文。'];
- if(title==='字体库'&&text==='完成')return ['完成','关闭字体库，已导入的字体可在文本属性中使用。'];
+ if(title==='字体库'&&text==='完成')return ['完成','关闭字体库，已导入的字体可在编辑文本时使用。'];
  if(title==='字体库'&&text==='取消')return ['取消','保留已导入的字体，关闭字体库并保持原来的排版。'];
  if(t.matches('button.pv-card:not(.choice)'))return ['选择书写区','选中对应的书写区，在属性面板中编辑文字、排版和位置。'];
  if(t.matches('summary'))return buttonNotes['位置与尺寸'];
  if(id==='paperPreset')return buttonNotes['纸张预设'];
  if(title==='手写模拟参数'&&text==='取消')return ['取消','保留当前笔迹和涂改设置，关闭参数面板。'];
- if(t.matches('.switch'))return buttonNotes[t.querySelector('input').getAttribute('aria-label')];
+ if(t.matches('.switch'))return buttonNotes[localeUI.original(t.querySelector('input'),'aria-label')];
  if(t.matches('.check')&&t.querySelector('#serpentine'))return buttonNotes['弓形书写'];
  if(t.matches('.check'))return buttonNotes[t.id==='dotCheck'?'单点停留':'写后回程'];
- if(t.matches('select')&&id!=='font')return buttonNotes[t.getAttribute('aria-label')];
+ if(id==='originStep')return buttonNotes['微调步长'];
+ if(id==='uiLanguage')return localeUI.english()?['Language','Save settings to switch languages.']:['界面语言','保存设置后切换界面语言。'];
+ if(t.matches('select')&&id!=='font')return buttonNotes[localeUI.original(t,'aria-label')];
  if(id==='theme')return ['切换主题','切换为'+(root.dataset.theme==='dark'?'浅色':'深色')+'界面，保持纸张和导出效果不变。'];
  if(id==='preview'&&mode==='anchor')return ['预览','退出标定后可进入只读预览，检查笔迹和底稿是否对齐。'];
- if(id==='preview')return mode==='preview'?['返回编辑','退出只读预览，继续移动书写区或编辑文字。','Esc']:['预览','进入只读预览，翻页查看底稿与新增笔迹的叠加效果。'];
+ if(id==='preview')return mode==='preview'?['编辑','退出只读预览，继续移动书写区或编辑文字。','Esc']:['预览','进入只读预览，翻页查看底稿与新增笔迹的叠加效果。'];
  if(id==='originBtn')return mode==='anchor'?['退出标定','放弃这次尚未确认的坐标调整，返回之前的视图。','Esc']:['原点标定','选择或微调本页的书写原点，让笔迹与纸上的填写位置对齐。','Ctrl + K'];
  if(id==='originConfirm'){
   if(!anchor)return [text,'请先在纸面上选择书写原点，再确认本页坐标。'];
@@ -171,7 +187,7 @@ function controlNote(t){
  return note
 }
 
-const hintSelector='button,summary,.switch,.check,select';
+const hintSelector='button,summary,.switch,.check,select,.stepper';
 function mountButtonHelp(){
  const tip=el('div','pv-tip');tip.id='actionTip';tip.setAttribute('role','tooltip');tip.setAttribute('popover','manual');tip.hidden=true;
  let current=null,job=0;
@@ -213,7 +229,7 @@ function mountButtonHelp(){
   const a=t.matches('label')?t.querySelector('input'):t;
   if(!a)return;
   a.setAttribute('aria-description',desc+(key?' '+key:''));
-  if(t.matches('button')&&!t.matches('.thumbnail,.choice,.pv-card'))t.setAttribute('aria-label',name)
+  if(t.matches('button')&&!t.closest('.stepper')&&!t.matches('.thumbnail,.choice,.pv-card'))t.setAttribute('aria-label',name)
  }
  function scan(node){
   if(node.nodeType!==1||tip.contains(node))return;
@@ -221,6 +237,7 @@ function mountButtonHelp(){
   node.querySelectorAll(hintSelector).forEach(annotate)
  }
  scan(root);
+ document.addEventListener('localechange',()=>{hide();scan(root)});
  new MutationObserver(list=>{
   for(const change of list){
    if(change.type==='attributes'&&change.target.matches(hintSelector))annotate(change.target);

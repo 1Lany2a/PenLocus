@@ -22,10 +22,10 @@ description: 用域笔PenLocus 在 PDF 或自定义纸张上安排写字机笔�
 
 - `list_fonts` 可用 `query` 按名称筛选，再用 `render_font` 指定预览文本。全选绘迹时从 `list_drawings` 取全部 ID，文字另取 `list_blocks`。
 - `erase_drawings` 按 `points_mm` 轨迹及 `radius_mm`（0.1 至 50）局部擦除，跳过锁定绘迹和文字。使用新工程预览核对断点。
-- `add_drawing` 的 `points_mm` 使用纸面绝对毫米坐标，左上角为零，向右、向下为正。`polyline` 按两个及以上顶点连续绘制折线，`pen` 按点顺序连线，单点出码需启用单点停留。`line`、`arrow` 取起点和终点。`rect`、`triangle`、`ellipse` 取外框两个对角点。可传 `dashed=true`。
+- `add_drawing` 的 `points_mm` 使用纸面绝对毫米坐标，左上角为零，向右、向下为正。`polyline` 按两个及以上顶点连续绘制折线，`pen` 按点顺序连线，单点出码需启用单点停留。`line`、`arrow` 取起点和终点。`rect`、`triangle`、`ellipse` 取外框两个对角点。可传 `dashed=true`。矩形、三角形和椭圆另支持 `hatch=true`，可与虚线叠加。
 - 对同页的 `drawing_ids`，用 `move_drawings` 或 `copy_drawings` 指定相对位移 `dx_mm`、`dy_mm`。复制默认右移 4 mm、下移 7 mm，使用返回的新 ID。移动、旋转、删除遇到锁定项时整组停止。用 `set_drawings_locked` 和 `locked` 批量锁定或按授权解锁。删除用 `delete_drawings`。
-- `transform_drawings` 的 `effect` 取 `left`、`right`、`flip_x`、`flip_y`、`dash`、`solid`。旋转以整组选区中心为轴，每次 90°。翻转分别左右、上下镜像。虚线每段落笔 3 mm、抬笔 2 mm。旧版虚线若没有完整路径，保留原样。
+- `transform_drawings` 的 `effect` 取 `left`、`right`、`flip_x`、`flip_y`、`dash`、`solid`、`hatch`、`clear_hatch`、`hatch_dash`、`pattern`。旋转以整组选区中心为轴，每次 90°。翻转分别左右、上下镜像。`pattern` 只调整已启用的效果。`dash_pitch` 为虚线周期 2.5–20 mm，默认 5 mm。`hatch_pitch` 为填充间距 1–15 mm，`hatch_angle` 为角度 0–180°。旧版虚线若没有完整路径，保留原样。
 - `import_gcode` 的 `gcode_file` 是工作目录内的文件名。按毫米读取直线 G0/G1，支持 G90/G91。带 Z 时按 Z0 抬笔、正 Z 落笔解析，纯 XY 文件按 G0 空移、G1 画线解析。仅导入几何，不能恢复原始文字和设备设置。可同时给 `origin_x_mm`、`origin_y_mm` 指定文件零点在纸面上的位置。省略时优先对齐已确认原点，无已确认原点则居中。核对返回的 `file_origin_mm` 和预览，导入不改变工程原点。
-- 按最新工程重新查看 `render_preview`，检查移动后的边界、文字遮挡和虚线间隙。导出先写文字，后按绘迹创建顺序绘制。
+- 按最新工程重新查看 `render_preview`，检查移动后的边界、文字遮挡和虚线间隙。`view` 可选 `overlay`、`ink`、`route`。用 `route` 检查空移，起始和回程连线需要已确认的原点。导出先写文字，后按绘迹创建顺序绘制。
 
 交付最新 PLX、配套 PDF 和所需预览，说明哪些页通过了排版检查、哪些原点待核对。仅需墨迹时调用 `export_ink_pdf`，不会包含底稿。

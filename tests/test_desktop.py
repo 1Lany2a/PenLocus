@@ -16,6 +16,36 @@ from paperink.replay import replay_grbl
 
 
 class DesktopTests(TestCase):
+    def test_native_filters(self):
+        from types import SimpleNamespace
+        import sys
+        from importlib.util import find_spec
+        if sys.platform != "win32" and find_spec("webview") is None:
+            self.skipTest("Native filter parsing requires optional pywebview on this platform")
+        from webview.util import parse_file_type
+        from paperink.desktop import choose
+        def dialog(kind, save_filename, file_types):
+            filters.append(parse_file_type(file_types[0])[1])
+        window = SimpleNamespace(native=SimpleNamespace(Invoke=lambda f: f()), create_file_dialog=dialog)
+        filters = []
+        with patch.dict("sys.modules", System=SimpleNamespace(Action=lambda f: f)):
+            for ext in ("gcode", "plx", "pdf", "font"):
+                self.assertIsNone(choose(window, ext))
+        self.assertEqual(filters[:2], ["*.gcode;*.nc;*.tap;*.ngc", "*.plx;*.paperink"])
+
+    def test_modal_precision(self):
+        from paperink.drawing import read_strokes
+        path = self.root / "relative.gcode"
+        for step in ("0.1234", "0.0006", "0.1235", "-0.1234"):
+            path.write_text("G21 G90 G0 X0 Y0\nG91 G1\n" + f"X{step} Y{step}\n"*1000)
+            line, = read_strokes(path)
+            self.assertAlmostEqual(line[-1][0], float(step)*1000)
+            self.assertTrue(all(a != b for a, b in zip(line, line[1:])))
+            for x, y in line:
+                self.assertEqual(x, y)
+        path.write_text("G90 G0 X1.0004\nG1 Z0.0001\nG91 X0.0001\nX0.0002\nZ-0.0001\nG90 G0 X2\n")
+        self.assertEqual(read_strokes(path), [[[1., 0.], [1.001, 0.]]])
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -369,6 +399,59 @@ class DesktopTests(TestCase):
         self.assertEqual(reopened["nextId"], 3)
         self.assertEqual(self.session.doc.preview_paths(1), doc.preview_paths(1))
 
+    def test_hatched_dashes_roundtrip(self):
+        def transform(item, effect, **parameters):
+            return self.session.execute("drawingEffect", dict(
+                self.state, size=[210, 297], items=[item], effect=effect, parameters=parameters))[0]
+
+        rect = dict(id=2, kind="rect", x=40, y=120,
+                    paths=[[[0, 0], [40, 0], [40, 30], [0, 30], [0, 0]]])
+        filled = transform(rect, "hatch", hatch_pitch=3, hatch_angle=0)
+        self.assertEqual(len(filled["paths"]), 11)
+        self.assertEqual(filled["paths"][1:3], [[[0, 1.5], [40, 1.5]], [[40, 4.5], [0, 4.5]]])
+        both = transform(filled, "dash", dash_pitch=4)
+        self.assertEqual(both["paths"][0][-1], [2.4, 0])
+        self.assertEqual(transform(both, "solid"), filled)
+        self.assertEqual(transform(both, "clear_hatch"), transform(rect, "dash", dash_pitch=4))
+        self.assertEqual(transform(both, "right")["hatch_angle"], 90)
+        both = transform(both, "pattern", hatch_angle=35, dash_pitch=7)
+        self.assertEqual(transform(both, "flip_x")["hatch_angle"], 145)
+        self.assertTrue(all(0 <= x <= 40 and 0 <= y <= 30 for path in both["paths"] for x, y in path))
+        self.state["pages"][0].append(both)
+        self.state["options"].update(serpentine=True, return_to_start=True)
+        planned = self.call("pathPreview")
+        self.assertEqual(self.call("review")["strokes"], len(planned))
+        self.call("gcode")
+        actual = self.call("importGcode")
+        self.assertEqual(len(actual), len(planned))
+        for path, trace in zip(planned, actual):
+            self.assertEqual(len(path), len(trace))
+            for (x, y), (u, v) in zip(path, trace):
+                self.assertAlmostEqual(x-10, u, delta=.001)
+                self.assertAlmostEqual(y-12, v, delta=.001)
+        self.call("save")
+        restored = self.session.execute("open", {})["pages"][0][-1]
+        self.assertEqual(restored, both)
+
+    def test_pattern_limits_and_clipping(self):
+        from paperink.drawing import checked_drawings, transform_drawings
+        size = (210, 297)
+        triangle = dict(id=2, kind="triangle", x=20, y=100, paths=[[[0, 0], [40, 0], [0, 40], [0, 0]]])
+        items = checked_drawings([triangle], size, set())
+        old = dict(items[0], dashed=True, dash_pitch=1, solid_paths=triangle["paths"])
+        self.assertEqual(checked_drawings([old], size, set())[0]["dash_pitch"], 1)
+        filled = transform_drawings(items, size, "hatch", {"hatch_pitch": 1})
+        dashed = transform_drawings(filled, size, "dash", {"dash_pitch": 2.5})
+        self.assertEqual(dashed[0]["paths"][:2], [[[0, 0], [1.5, 0]], [[2.5, 0], [4, 0]]])
+        for angle in (0, 35, 90, 135, 180):
+            shape = transform_drawings(items, size, "hatch", {"hatch_angle": angle})[0]
+            self.assertTrue(all(x+y <= 40.001 for path in shape["paths"] for x, y in path))
+        for options in ({"dash_pitch": 2}, {"hatch_pitch": .5}, {"hatch_angle": 181}, {"hatch_angle": True}):
+            with self.assertRaises(core.PaperInkError):
+                transform_drawings(items, size, "hatch", options)
+        with self.assertRaises(core.PaperInkError):
+            transform_drawings([dict(items[0], locked=True)], size, "hatch")
+
     def test_draw_only_bounds_and_dot(self):
         stroke = dict(id=1, kind="pen", x=20, y=25, paths=[[[0, 0]]])
         self.state["pages"] = [[stroke]]
@@ -384,6 +467,29 @@ class DesktopTests(TestCase):
         self.state["pages"][0].append(self.block)
         with self.assertRaises(core.PaperInkError):
             self.session.snapshot(self.state)
+
+    def test_high_precision_import_export(self):
+        from paperink.drawing import drawing_item, read_strokes
+        path = self.root / "curve.gcode"
+        path.write_text("G90 G0 X10 Y12\nG91 G1\n" + "X0.1234 Y0.0006\n"*1000)
+        self.state["pages"][0] = [drawing_item(2, "polyline", read_strokes(path))]
+        self.assertEqual(self.call("review")["strokes"], 1)
+        self.call("gcode")
+        line, = self.call("importGcode")
+        self.assertEqual(len(line), 1001)
+        for i, (x, y) in enumerate(line):
+            self.assertAlmostEqual(x, i*.1234, delta=.00051)
+            self.assertAlmostEqual(y, i*.0006, delta=.00051)
+
+    def test_language_preference(self):
+        from paperink.desktop import quit_prompt, read_preferences, write_preferences
+        with patch.dict("os.environ", LOCALAPPDATA=str(self.root)):
+            self.assertIn("退出", quit_prompt({}))
+            write_preferences("settings", {"language": "en"})
+            saved = read_preferences("settings")
+            self.assertEqual(saved["language"], "en")
+            self.assertIn("quit", quit_prompt(saved))
+            self.assertIn("const localeUI=", page_html())
 
     def test_import_linear_only(self):
         path = self.root / "output.gcode"

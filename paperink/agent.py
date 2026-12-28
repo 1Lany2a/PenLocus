@@ -10,9 +10,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .core import (FONTS_DEFAULT, Document, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
+from .core import (Document, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    preferred_font_asset)
-from .desktop import Session, theme_path
+from .desktop import Session, project_catalog, theme_path
 from .drawing import (MAX_ITEMS, MAX_POINTS, checked_drawings, drawing_item, erase_drawings,
                       read_strokes, transform_drawings)
 from .font_library import EXTENSIONS, FontLibrary, sample_strokes
@@ -49,12 +49,12 @@ TOOLS = {
     "check_glyphs": ("检查缺字，可指定工程和字体键", "text", "project font_key"),
     "list_drawings": ("仅列出本页绘迹的数字 ID、形状、毫米位置、锁定及虚线状态", "project", "page"),
     "erase_drawings": ("沿纸面轨迹擦除本页未锁定绘迹，半径以毫米计，单点可局部擦除", "project output points_mm radius_mm", "page"),
-    "add_drawing": ("添加一道自由笔或形状，使用纸面绝对毫米坐标", "project output kind points_mm", "page dashed"),
+    "add_drawing": ("添加一道自由笔或形状，使用纸面绝对毫米坐标", "project output kind points_mm", "page dashed hatch dash_pitch hatch_pitch hatch_angle"),
     "import_gcode": ("仅导入毫米制 G0/G1 落笔轨迹，默认按已保存原点放置，无原点则居中。不会执行指令",
                      "project output gcode_file", "page origin_x_mm origin_y_mm"),
     "move_drawings": ("按毫米相对移动同页绘迹，正值向右、向下", "project output drawing_ids dx_mm dy_mm", "page"),
     "copy_drawings": ("复制为新绘迹，默认右移 4、下移 7 毫米，返回副本 ID", "project output drawing_ids", "page dx_mm dy_mm"),
-    "transform_drawings": ("绕共同中心旋转或镜像，或切换虚实线", "project output drawing_ids effect", "page"),
+    "transform_drawings": ("变换绘迹或调整虚线和填充", "project output drawing_ids effect", "page dash_pitch hatch_pitch hatch_angle"),
     "set_drawings_locked": ("按 ID 批量锁定或解锁绘迹，解锁需用户同意", "project output drawing_ids locked", "page"),
     "delete_drawings": ("在新工程中移除指定绘迹", "project output drawing_ids", "page"),
     "list_blocks": ("列出本页书写区、位置和样式", "project", "page"),
@@ -64,7 +64,7 @@ TOOLS = {
     "format_selection": ("设置局部字体、字号或字间距，按字符从 0 计数，含起点不含终点",
                          "project output block_id start end", "font_key font_size_mm letter_spacing_mm"),
     "delete_block": ("在新工程中移除指定书写区", "project output block_id", ""),
-    "render_preview": ("查看底稿和有效笔迹，红框表示需修正的区域，十字标记原点", "project", "page dpi output"),
+    "render_preview": ("预览叠加效果、纯墨迹或抬落笔路径", "project", "page dpi output view"),
     "validate_layout": ("逐块检查本页缺字、溢出及空内容", "project", "page"),
     "set_origin": ("在新工程中建议本页原点，待用户核对", "project output x_mm y_mm", "page"),
     "export_ink_pdf": ("仅导出通过校验的本页新增笔迹 PDF", "project output", "page"),
@@ -87,9 +87,15 @@ FIELDS = {
                       items=dict(type="array", minItems=2, maxItems=2, items=dict(type="number", minimum=0, maximum=2000))),
     "drawing_ids": dict(type="array", items=dict(type="integer", minimum=1, maximum=2**53-2),
                         minItems=1, maxItems=MAX_ITEMS, uniqueItems=True, description="list_drawings 返回的同页整数 ID"),
-    "effect": dict(type="string", enum=["left", "right", "flip_x", "flip_y", "dash", "solid"],
-                   description="左旋或右旋 90 度、左右翻转、上下翻转、改虚线、恢复实线"),
-    "dashed": dict(type="boolean", description="虚线按 3 mm 实线和 2 mm 空隙分段"),
+    "effect": dict(type="string", enum=["left", "right", "flip_x", "flip_y", "dash", "solid", "hatch",
+                                  "clear_hatch", "hatch_dash", "pattern"],
+                   description="旋转、翻转、虚实线、填充、取消填充、虚线填充、调整已有参数"),
+    "view": dict(type="string", enum=["overlay", "ink", "route"], description="叠加、纯墨迹、书写路径"),
+    "dashed": dict(type="boolean", description="虚线每周期 60% 落笔，40% 抬笔"),
+    "hatch": dict(type="boolean", description="为矩形、三角形、椭圆添加平行填充线"),
+    "dash_pitch": dict(type="number", minimum=2.5, maximum=20, description="虚线周期 mm，默认 5"),
+    "hatch_pitch": dict(type="number", minimum=1, maximum=15, description="填充间距 mm，默认 3"),
+    "hatch_angle": dict(type="number", minimum=0, maximum=180, description="逆时针角度，默认 45"),
     "gcode_file": dict(type="string", description="工作目录中的 .gcode、.nc、.tap 或 .ngc 文件名"),
     "block_ids": dict(type="array", items=dict(type="string"), minItems=1, maxItems=150, uniqueItems=True),
     "locked": dict(type="boolean"),
@@ -196,7 +202,9 @@ def change_size(doc, page, size):
 def drawing_info(b):
     return dict(id=b["id"], kind=b["kind"], locked=b["locked"], dashed=b["dashed"],
                 x_mm=b["x"], y_mm=b["y"], width_mm=b["w"], height_mm=b["h"],
-                path_count=len(b["paths"]))
+                path_count=len(b["paths"]), hatch="hatch_pitch" in b,
+                dash_pitch=b.get("dash_pitch", 5) if b["dashed"] else None,
+                hatch_pitch=b.get("hatch_pitch"), hatch_angle=b.get("hatch_angle"))
 
 
 def shape_paths(kind, points):
@@ -279,14 +287,29 @@ def edit_drawings(doc, page, name, args, import_path=None):
     if name not in ("copy_drawings", "set_drawings_locked") and any(b["locked"] for b in selected):
         raise PaperInkError("选区含已锁定的绘迹")
     result = {}
+    params = {k: args[k] for k in ("dash_pitch", "hatch_pitch", "hatch_angle") if k in args}
+    effect = args.get("effect")
+    if name == "add_drawing":
+        if args.get("hatch"):
+            effect = "hatch_dash" if args.get("dashed") else "hatch"
+        elif args.get("dashed"):
+            effect = "dash"
+    if effect == "pattern" and not params:
+        raise PaperInkError("请指定虚线周期、填充间距或角度")
+    if "dash_pitch" in params and not (effect in ("dash", "hatch_dash") or
+                                      effect == "pattern" and all(b["dashed"] for b in selected)):
+        raise PaperInkError("调整虚线周期前请开启虚线")
+    if params.keys() & {"hatch_pitch", "hatch_angle"} and not (
+            effect in ("hatch", "hatch_dash") or effect == "pattern" and all("hatch_pitch" in b for b in selected)):
+        raise PaperInkError("调整填充参数前请开启填充")
     if name == "import_gcode":
         additions, result["file_origin_mm"] = place_import(doc, page, args, import_path)
     elif name == "add_drawing":
         kind = args["kind"]
         lines = shape_paths(kind, args["points_mm"])
         additions = checked_drawings([drawing_item(doc.next_id, kind, lines)], size, set())
-        if args.get("dashed"):
-            additions = transform_drawings(additions, size, "dash")
+        if effect:
+            additions = transform_drawings(additions, size, effect, params)
     elif name == "copy_drawings":
         additions = [dict(b, id=doc.next_id+i, locked=False,
                           x=b["x"]+args.get("dx_mm", 4), y=b["y"]+args.get("dy_mm", 7))
@@ -296,7 +319,7 @@ def edit_drawings(doc, page, name, args, import_path=None):
         if name == "move_drawings":
             changed = [dict(b, x=b["x"]+args["dx_mm"], y=b["y"]+args["dy_mm"]) for b in selected]
         elif name == "transform_drawings":
-            changed = transform_drawings(selected, size, args["effect"])
+            changed = transform_drawings(selected, size, effect, params)
         elif name == "set_drawings_locked":
             changed = [dict(b, locked=args["locked"]) for b in selected]
         elif name == "delete_drawings":
@@ -382,15 +405,35 @@ def report(doc, page):
                 and all(b["state"] in ("valid", "unplanned") for b in blocks))
 
 
-def render(doc, page, dpi, overlay):
+def render(doc, page, dpi, view):
     with Image.open(io.BytesIO(doc.render(page, dpi))) as image:
         w, h = doc.page_sizes_mm[page-1]
         sx, sy = image.width / w, image.height / h
-        if overlay:
+        if view in ("ink", "route"):
+            image.paste("white", (0, 0, *image.size))
+        if view:
             scale = 3 if image.width * image.height <= 2_000_000 else 1
             mask = Image.new("L", (image.width * scale, image.height * scale))
             pen = ImageDraw.Draw(mask)
-            for stroke in doc.preview_paths(page):
+            if view == "route":
+                opts = doc.export_job_options()
+                strokes = doc._pen_down_paths(page, serpentine=opts.get("serpentine", False))
+                mark = origin(doc, page)
+                start = mark["xy_mm"] if mark and mark["status"] == "saved" else None
+                last = start
+                travel = ImageDraw.Draw(image)
+                for stroke in strokes:
+                    path = stroke["points_mm"]
+                    if last:
+                        travel.line((last[0]*sx, last[1]*sy, path[0][0]*sx, path[0][1]*sy),
+                                    fill="#aabdd1", width=max(1, round(.32*sx)))
+                    last = path[-1]
+                if start and opts["return_to_start"] and strokes:
+                    travel.line((last[0]*sx, last[1]*sy, start[0]*sx, start[1]*sy),
+                                fill="#aabdd1", width=max(1, round(.32*sx)))
+            else:
+                strokes = doc.preview_paths(page)
+            for stroke in strokes:
                 points = [(x*sx*scale, y*sy*scale) for x, y in stroke["points_mm"]]
                 if len(points) == 1:
                     pen.circle(points[0], max(1, .135*sx*scale), fill=255)
@@ -399,6 +442,7 @@ def render(doc, page, dpi, overlay):
             if scale > 1:
                 mask = mask.resize(image.size, Image.Resampling.LANCZOS)
             image.paste("#182637", (0, 0, *image.size), mask)
+        if view == "overlay":
             draw = ImageDraw.Draw(image)
             for b in doc.fills(page):
                 if b.layout_state in ("missing", "overflow"):
@@ -478,12 +522,7 @@ class Workspace:
         path = self.file(args["project"], (".plx", ".paperink"))
         meta = json.loads(path.read_text("utf8"))
         pdf = self.file(meta["pdf_filename"], (".pdf",))
-        catalog = self.catalog
-        if meta.get("catalog_sha256") != catalog.source_sha256:
-            fallback = GlyphCatalog(FONTS_DEFAULT)
-            if meta.get("catalog_sha256") == fallback.source_sha256:
-                catalog = fallback
-                catalog.fonts.update(self.library.imported)
+        catalog = project_catalog(self.catalog, meta.get("catalog_sha256"), self.library)
         doc, current = Document.load_project(path, pdf, catalog)
         # Reconstruct trusted strokes from validated text as in the desktop editor.
         adapter = Session(catalog, None)
@@ -548,7 +587,8 @@ class Workspace:
             return report(doc, page)
         result = {}
         if name in ("render_page", "render_preview"):
-            result, data = render(doc, page, args.get("dpi", 110), name == "render_preview")
+            view = args.get("view", "overlay") if name == "render_preview" else None
+            result, data = render(doc, page, args.get("dpi", 110), view)
             if name == "render_preview":
                 result.update(report(doc, page))
             if "output" not in args:

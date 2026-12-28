@@ -73,7 +73,7 @@ def page_html():
     except (KeyError, OSError):
         pass
     scripts = []
-    for name in ("components.css", "editor.css", "components.js", "editor.js", "drawing.js", "workspace.js", "desktop.js", "tips.js"):
+    for name in ("components.css", "editor.css", "locale.js", "components.js", "editor.js", "drawing.js", "workspace.js", "desktop.js", "tips.js"):
         data = (UI / name).read_text("utf-8")
         if name.endswith(".js"):
             digest = hashlib.sha256(data.encode("utf-8")).digest()
@@ -109,6 +109,26 @@ def ink_data(layout):
             "overflow": layout["overflow"]}
 
 
+def project_catalog(catalog, recorded, library=None):
+    """Resolve only known bundled assets, never a font path from the project."""
+    from .open_strokes import OPEN_DATA, SHA256
+    if recorded == catalog.source_sha256 or recorded in catalog.compatible_project_sha256s:
+        return catalog
+    path = FONTS_DEFAULT
+    if recorded == SHA256:
+        path = catalog.source_path.with_name(OPEN_DATA)
+        if not path.is_file():
+            raise PaperInkError("工程需要文鼎楷体中线，请安装配套的 graphics.txt")
+    if path.resolve() == catalog.source_path:
+        return catalog
+    fallback = GlyphCatalog(path)
+    if recorded != fallback.source_sha256:
+        return catalog  # Document.load_project reports the mismatch.
+    if library:
+        fallback.fonts.update(library.imported)
+    return fallback
+
+
 class Session:
     """All PDF and glyph operations run in one worker. Never trust browser paths or strokes."""
 
@@ -129,6 +149,8 @@ class Session:
     def block(self, item, keys):
         if item.write_state not in ("unplanned", "need_review"):
             raise PaperInkError("工程含已书写或结果未确认的区域，请在旧版中核对")
+        if item.font_key not in keys or any("font" in run and run["font"] not in keys for run in item.runs.values()):
+            raise PaperInkError("工程缺少原字体，请先导入对应的字体文件")
         strengths = [getattr(item, k) for k in VARIATION_STRENGTH_FIELDS]
         number = positive_id(int(item.id[5:]))
         if f"fill-{number:03d}" != item.id:
@@ -152,15 +174,8 @@ class Session:
             if action == "import":
                 doc = Document.open_pdf(path, self.catalog)
             else:
-                catalog = self.catalog
-                if catalog.source_path != FONTS_DEFAULT.resolve():
-                    recorded = json.loads(path.read_text("utf-8")).get("catalog_sha256")
-                    if recorded != catalog.source_sha256 and recorded not in catalog.compatible_project_sha256s:
-                        fallback = GlyphCatalog(FONTS_DEFAULT)
-                        if recorded == fallback.source_sha256:
-                            catalog = fallback
-                            if self.library:
-                                catalog.fonts.update(self.library.imported)
+                recorded = json.loads(path.read_text("utf-8")).get("catalog_sha256")
+                catalog = project_catalog(self.catalog, recorded, self.library)
                 try:
                     doc, current = Document.load_project(path, None, catalog)
                 except PaperInkError as exc:
@@ -288,7 +303,7 @@ class Session:
             if op == "eraseDrawings":
                 from .drawing import erase_drawings
                 return erase_drawings(drawings, size, state["points"], state["radius"])
-            return transform_drawings(drawings, size, state["effect"])
+            return transform_drawings(drawings, size, state["effect"], state.get("parameters"))
         if op == "importGcode":
             path = self.pick("gcode")
             return read_strokes(path) if path else None
@@ -329,6 +344,10 @@ class Session:
                 result.append(dict(lines=lines, **ink_data(data)))
             return result
         doc = self.snapshot(state, single=op != "save")
+        if op == "pathPreview":
+            # Use the writer's stroke order in page coordinates, even before calibration.
+            strokes = doc._pen_down_paths(p, serpentine=state["options"].get("serpentine", False))
+            return [stroke["points_mm"] for stroke in strokes]
         if op == "save":
             return self.save(doc, p)
         if op == "pdf":
@@ -366,7 +385,7 @@ def choose(window, extension, filename=None):
     legacy = extension == "plx" and not filename
     filters = "PenLocus (*.plx;*.paperink)" if legacy else f"{extension.upper()} (*.{extension})"
     if extension == "gcode" and not filename:
-        filters = "G-code (*.gcode;*.nc;*.tap;*.ngc)"
+        filters = "GCode (*.gcode;*.nc;*.tap;*.ngc)"
     if extension == "font":
         filters = "Writing fonts (*.ttf;*.otf;*.json;*.gz;*.txt)"
     result = None
@@ -449,6 +468,12 @@ def window_action(window, action):
         raise PaperInkError("窗口操作无效")
 
 
+def quit_prompt(settings):
+    if settings.get("language") == "en":
+        return "Discard unsaved changes and quit?"
+    return "有未保存的修改，确定放弃并退出？"
+
+
 def launch(root, *, on_start=None, hidden=False):
     import ctypes
     import webview
@@ -461,7 +486,7 @@ def launch(root, *, on_start=None, hidden=False):
     window = webview.create_window(TITLE, html=page_html(), width=1380, height=880,
                                    min_size=(760, 560), hidden=hidden, text_select=True,
                                    frameless=True, easy_drag=False,
-                                   localization={"global.quitConfirmation": "有未保存的修改，确定放弃并退出？"})
+                                   localization={"global.quitConfirmation": quit_prompt(read_preferences("settings"))})
     worker = ThreadPoolExecutor(max_workers=1)
     session = Session(GlyphCatalog(preferred_font_asset(root)), lambda *args: choose(window, *args),
                       theme_path().parent / "fonts")
@@ -476,6 +501,7 @@ def launch(root, *, on_start=None, hidden=False):
                 return {"data": dict(settings=read_preferences("settings"), panels=panels)}
             if op == "settings":
                 write_preferences("settings", state)
+                window.localization["global.quitConfirmation"] = quit_prompt(state)
                 return {"data": True}
             if op == "panels":
                 if not all(type(state.get(k)) is bool for k in ("rail", "side")):
@@ -495,6 +521,10 @@ def launch(root, *, on_start=None, hidden=False):
         except PaperInkError as exc:
             return {"error": str(exc)[:220]}
         except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
+            if op == "importGcode":
+                return {"error": "无法导入 G-code，请检查文件格式与毫米制直线指令"}
+            if op == "open":
+                return {"error": "工程结构或参数无效，请核对 PLX 文件及其配套底稿"}
             return {"error": "工程或排版参数无效，请检查底稿和字体版本"}
         except OSError:
             return {"error": "无法读写指定文件，请检查文件权限或更换目录"}

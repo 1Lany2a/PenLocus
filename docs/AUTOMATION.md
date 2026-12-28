@@ -77,6 +77,19 @@ python skills/penlocus/scripts/detect_penlocus.py
 
 绘迹使用整数 ID，书写区使用字符串 ID。绘迹坐标、效果参数与导入限制见[绘迹与轨迹导入](../skills/penlocus/SKILL.md#绘迹与轨迹导入)。导入 G-code 只提取落笔轨迹，导出时先写文字再绘图。
 
+## 虚线、填充和路径检查
+
+使用包含这些参数的源码或新版工具。沿用上文的工作目录和 draft.plx，输出到新文件。
+
+```powershell
+& $cli --workspace $job add-drawing draft.plx --kind rect --points-mm '[[30,40],[80,70]]' --dashed --dash-pitch 5 --hatch --hatch-pitch 3 --hatch-angle 45 --output shape.plx
+& $cli --workspace $job render-preview shape.plx --view route --output route.png
+```
+
+MCP 的 `add_drawing` 使用同名下划线参数。虚线周期 `dash_pitch` 为 2.5–20 mm。矩形、三角形、椭圆可加填充，间距 `hatch_pitch` 为 1–15 mm，角度 `hatch_angle` 为 0–180°。先用 `list_drawings` 查 ID，再用 `transform_drawings` 的 `hatch`、`clear_hatch`、`hatch_dash` 添加填充、移除填充或同时开启填充与虚线。用 `pattern` 微调已开启的效果。
+
+`render_preview` 的 `view` 默认 `overlay` 显示底稿与墨迹，`ink` 只看墨迹，`route` 以浅色显示空移、深色显示落笔。已确认原点才画起始连线，回程还需工程开启回到起点。预览不检查机器行程。
+
 ## 1.2.0 新功能
 
 - 纸张可用 preset 指定 A3、A4、A5、A6、B4、B5、B5-JIS、B6、Letter 或 Legal，也可传 6–2000 mm 的 width_mm 和 height_mm。修改尺寸会拉伸底稿，保留书写区毫米位置和字号。需要重新标定该页原点。
