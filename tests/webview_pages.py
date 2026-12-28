@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import time
+import json
 
 import pymupdf
 import webview
@@ -18,10 +19,15 @@ def exercise(folder):
         pdf.save(folder / "sample.pdf")
     with patch.object(core, "FONTS_DEFAULT", folder / "demo.json"):
         session = Session(core.GlyphCatalog(), lambda ext, name=None: folder / ("sample." + ext))
+    def saved_file():
+        return json.loads((folder / "sample.plx").read_text(encoding="utf8"))
+
     prefs = {"guided": True, "language": "en"}
     errors = []
 
     def request(op, state):
+        if op == "drawingEffect":
+            time.sleep(.12)
         if op == "preferences":
             return {"data": {"settings": prefs, "panels": {}}}
         if op == "settings":
@@ -74,9 +80,25 @@ def exercise(folder):
             wait_for("page===0 && pages.map(p=>p.length).join()==='1,2,0'")
             js("travel(true);true")
             wait_for("page===1 && pages.map(p=>p.length).join()==='1,1,0'")
-            js("save();true")
-            wait_for("!busy")
+            js("""window.ctrlSave=()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+                    {key:'s',code:'KeyS',ctrlKey:true,bubbles:true,cancelable:true}));
+                window.pressButton=b=>{
+                    b.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+                    b.click();
+                };
+                ctrlSave();true""")
+            wait_for("!busy && saved===serialize()")
             assert (folder / "sample.plx").is_file()
+            js("dashed=true;pt(15,15);pt(60,30);pressButton($('pages').children[2]);true")
+            wait_for("page===2 && !busy && !poly && pages[1].length===2 && !pages[2].length")
+            js("pt(15,15);pt(40,55);ctrlSave();true")
+            wait_for("!busy && !poly && saved===serialize() && pages[2].length===1")
+            assert saved_file()["drawings_by_page"]["3"][-1]["dashed"]
+            js("pt(25,15);pt(50,55);pressButton($('save'));true")
+            wait_for("!busy && saved===serialize() && pages[2].length===2")
+            assert len(saved_file()["drawings_by_page"]["3"]) == 2
+            js("travel(true);travel(true);travel(true);dashed=false;true")
+            wait_for("page===1 && pages.map(p=>p.length).join()==='1,1,0'")
             js("""setDrawing(false);
                 window.multiButton=$('multiSelect');
                 window.locationOf=b=>[b.getBoundingClientRect().x,b.getBoundingClientRect().y].join();
@@ -104,6 +126,9 @@ def exercise(folder):
                 add(make('',10,10,60,20));inline.value='一';inline.dispatchEvent(new Event('input'));
                 window.firstBox=selected;true""")
             wait_for("$('text')?.value==='一' && selectedItem().size===7 && selectedItem().align==='center'")
+            js("ctrlSave();true")
+            wait_for("!busy && saved===serialize()")
+            assert saved_file()["fills_by_page"]["2"][0]["text"] == "一"
             js("""select(null);add(make('',10,40,60,20));inline.value='二';inline.dispatchEvent(new Event('input'));
                 select(null);multiButton.click();clickText(firstBox);visibleCards()[1].click();$('sizeUp').click();true""")
             wait_for("cardMode && !$('text') && group().length===2 && group().every(b=>!b.kind && b.size===7.5)")

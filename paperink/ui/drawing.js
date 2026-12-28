@@ -192,11 +192,12 @@ async function applyEffect(items,effect,creating=false,parameters={}){
   if(page!==owner||source.version!==version)return;
   const changes=new Map(result.map(b=>[b.id,b]));
   const next=creating?[...pages[page],...result]:pages[page].map(b=>changes.get(b.id)||b);
-  if(!fitsPage(next))return;
+  if(!fitsPage(next))return false;
   record(effect==='pattern'?'pattern:'+items.map(b=>b.id).join(',')+Object.keys(parameters):'');pages[page]=next;
   if(creating){select(null);animateNewCards(result)}
   else{inspect();paint();sync()}
- }catch(error){warn(error.message)}
+  return true
+ }catch(error){warn(error.message);return false}
  finally{busy=false;root.inert=false;if($('drawingTools'))syncDrawingPanel(group(),cardMode||more.length)}
 }
 function strokeItem(kind,lines){
@@ -353,8 +354,21 @@ function finishPolyline(cancel=false){
  const {guide,points,owner,version}=poly;poly=null;guide.remove();
  if(!cancel&&points.length>1&&owner===page&&version===source.version)return commitStroke('polyline',[points])
 }
+function afterPolyline(action){
+ const pending=finishPolyline();
+ if(pending?.then)pending.then(ok=>{if(ok)action()});
+ else if(pending!==false)action()
+}
+// A dashed polyline temporarily makes the root inert. Wait for a real click
+// before committing so the initiating button still receives its action.
+document.addEventListener('click',e=>{
+ const button=e.target.closest('button');
+ if(!poly||!button||sheet.contains(button))return;
+ e.preventDefault();e.stopImmediatePropagation();
+ afterPolyline(()=>{if(button.isConnected)button.click()})
+},true);
 document.addEventListener('pointerdown',e=>{
- if(!poly)return;
+ if(!poly||e.button===0&&e.target.closest('button'))return;
  if(e.button===2||!sheet.contains(e.target)){
   finishPolyline();
   if(view.contains(e.target)){e.preventDefault();e.stopPropagation()}
@@ -364,7 +378,7 @@ document.addEventListener('keydown',e=>{
  if(!poly)return;
  if(e.key==='Escape'||e.key==='Enter'){
   finishPolyline(e.key==='Escape');e.preventDefault();e.stopImmediatePropagation()
- }else if(e.ctrlKey||e.metaKey)finishPolyline()
+ }
 },true);
 const cursorRing=el('div','rubberRing');
 sheet.addEventListener('pointerleave',()=>cursorRing.remove());
@@ -472,7 +486,7 @@ function commitStroke(kind,lines){
   return applyEffect([item],dashed?'hatch_dash':'hatch',true,pattern)
  }
  if(dashed)return applyEffect([item],'dash',true,{dash_pitch:pattern.dash_pitch})
- if(!fitsPage([...pages[page],item]))return;
+ if(!fitsPage([...pages[page],item]))return false;
  record();pages[page].push(item);select(null);animateNewCards([item])
 }
 

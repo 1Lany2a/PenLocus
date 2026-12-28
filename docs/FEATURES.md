@@ -101,4 +101,4 @@ Ctrl 单击逐个增减，Shift 连选，Ctrl+Shift 追加范围。复制后可�
 
 每页最多 150 个书写区，每区 20,000 字符。每页最多 5,000 道绘迹、150,000 个绘迹点。PDF 或工程上限 160 MB，单个字体 48 MB，导入 G-code 12 MB。路径过多时可增加填充间距、拉长虚线周期或分开制作。
 
-[CLI 和 MCP](AUTOMATION.md) 共用工具集，支持管理工程、文字、字体、绘迹、排版校验、原点与导出。[Skill](../skills/penlocus/SKILL.md) 提供代理操作步骤。本文的填充参数和书写路径视图为桌面功能，自动化参数以工具定义为准。
+[CLI 和 MCP](AUTOMATION.md) 共用工具集，支持管理工程、文字、字体、绘迹、排版校验、原点与导出。[Skill](../skills/penlocus/SKILL.md) 提供代理操作步骤。可用 `add_drawing` 和 `transform_drawings` 调整虚线与填充，用 `render_preview` 的 `route` 视图检查书写路径。

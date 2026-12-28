@@ -16,6 +16,19 @@ from paperink.replay import replay_grbl
 
 
 class DesktopTests(TestCase):
+    def test_native_filters(self):
+        from types import SimpleNamespace
+        from webview.util import parse_file_type
+        from paperink.desktop import choose
+        def dialog(kind, save_filename, file_types):
+            filters.append(parse_file_type(file_types[0])[1])
+        window = SimpleNamespace(native=SimpleNamespace(Invoke=lambda f: f()), create_file_dialog=dialog)
+        filters = []
+        with patch.dict("sys.modules", System=SimpleNamespace(Action=lambda f: f)):
+            for ext in ("gcode", "plx", "pdf", "font"):
+                self.assertIsNone(choose(window, ext))
+        self.assertEqual(filters[:2], ["*.gcode;*.nc;*.tap;*.ngc", "*.plx;*.paperink"])
+
     def test_modal_precision(self):
         from paperink.drawing import read_strokes
         path = self.root / "relative.gcode"

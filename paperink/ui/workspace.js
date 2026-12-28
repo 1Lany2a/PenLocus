@@ -4,7 +4,7 @@ const commands={
  import:['导入 PDF','Ctrl+O',()=>loadDocument('import')],
  open:['打开工程','Ctrl+Shift+O',()=>loadDocument('open')],
  blank:['空白底稿','Ctrl+N',()=>paperDialog(true)],
- save:['保存工程','Ctrl+S',save],
+ save:['保存工程','Ctrl+S',()=>save()],
  preview:['预览 / 返回编辑','Ctrl+P',switchPreview],
  export:['导出','Ctrl+E',()=>$('export').click()],
  origin:['原点标定','Ctrl+K',()=>startAnchor()],
@@ -45,7 +45,7 @@ function runShortcut(e){
  if(!id)return false;
  if(['duplicate','mode','fit'].includes(id)&&e.target.matches('input,textarea,select'))return false;
  e.preventDefault();
- if(!e.repeat&&mode!=='anchor')commands[id][2]();
+ if(!e.repeat&&mode!=='anchor')afterPolyline(commands[id][2]);
  return true
 }
 function keySettings(draft){

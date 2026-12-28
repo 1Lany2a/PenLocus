@@ -121,7 +121,7 @@ def main(mcp=False):
                     sub.add_argument(key)
                     continue
                 options = dict(required=required or (name.startswith("render_") and key == "output"),
-                               default=argparse.SUPPRESS, help=rule.get("description"))
+                               default=argparse.SUPPRESS, help=rule.get("description", "").replace("%", "%%"))
                 if key == "points_mm":
                     options["type"] = json.loads
                 elif rule["type"] == "array":

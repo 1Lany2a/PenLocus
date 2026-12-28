@@ -101,4 +101,4 @@ Settings include Chinese and English, keyboard shortcuts, default paper, grid vi
 
 Each page supports 150 text boxes of up to 20,000 characters, 5,000 drawings and 150,000 drawing points. Limits are 160 MB per PDF or project, 48 MB per font and 12 MB per imported G-code file. Increase hatch spacing or dash pitch to reduce path counts.
 
-The [CLI and MCP server](AUTOMATION.md) share tools for documents, text, fonts, drawings, layout checks, origins and export. The [Skill](../skills/penlocus/SKILL.md) describes the agent workflow. The hatch controls and Pen path view described here are desktop features. Check the tool schemas for automation parameters.
+The [CLI and MCP server](AUTOMATION.md) share tools for documents, text, fonts, drawings, layout checks, origins and export. The [Skill](../skills/penlocus/SKILL.md) describes the agent workflow. Use `add_drawing` and `transform_drawings` to configure dashes and hatching. Set `view` to `route` in `render_preview` to inspect pen travel.

@@ -2,6 +2,10 @@
 // Translate UI text only. Keep the original copy for switching back and for command lookup.
 const localeUI=(()=>{
  const labels={
+  "工程缺少原字体，请先导入对应的字体文件": "Import the original project font first.",
+  "工程需要文鼎楷体中线，请安装配套的 graphics.txt": "This project requires the matching graphics.txt stroke font.",
+  "无法导入 G-code，请检查文件格式与毫米制直线指令": "Cannot import G-code. Check the file format and linear moves in millimeters.",
+  "工程结构或参数无效，请核对 PLX 文件及其配套底稿": "Invalid project data. Check the PLX file and its matching PDF.",
   "填充": "Hatch",
   "书写路径": "Pen path",
   "浅色抬笔 · 深色落笔": "Light travel · Dark ink",

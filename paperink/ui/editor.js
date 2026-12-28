@@ -1272,7 +1272,7 @@ async function go(i){
  if(mode==='anchor'||i<0||i>=pages.length||!Number.isInteger(i)){$('page').value=page+1;return}
  if(i!==page&&poly){
   const committing=finishPolyline();
-  if(committing)await committing
+  if(await committing===false)return
  }
  if(i!==page){setCardMode(false);discardPending();holdPaper();pivot=null;more=[];panX=panY=0;page=i;selected=null;tool='pick';lastKey='';priorSelection=null;view.scrollTop=view.scrollLeft=0}
  render()

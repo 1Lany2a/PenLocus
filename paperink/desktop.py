@@ -109,6 +109,26 @@ def ink_data(layout):
             "overflow": layout["overflow"]}
 
 
+def project_catalog(catalog, recorded, library=None):
+    """Resolve only known bundled assets, never a font path from the project."""
+    from .open_strokes import OPEN_DATA, SHA256
+    if recorded == catalog.source_sha256 or recorded in catalog.compatible_project_sha256s:
+        return catalog
+    path = FONTS_DEFAULT
+    if recorded == SHA256:
+        path = catalog.source_path.with_name(OPEN_DATA)
+        if not path.is_file():
+            raise PaperInkError("工程需要文鼎楷体中线，请安装配套的 graphics.txt")
+    if path.resolve() == catalog.source_path:
+        return catalog
+    fallback = GlyphCatalog(path)
+    if recorded != fallback.source_sha256:
+        return catalog  # Document.load_project reports the mismatch.
+    if library:
+        fallback.fonts.update(library.imported)
+    return fallback
+
+
 class Session:
     """All PDF and glyph operations run in one worker. Never trust browser paths or strokes."""
 
@@ -129,6 +149,8 @@ class Session:
     def block(self, item, keys):
         if item.write_state not in ("unplanned", "need_review"):
             raise PaperInkError("工程含已书写或结果未确认的区域，请在旧版中核对")
+        if item.font_key not in keys or any("font" in run and run["font"] not in keys for run in item.runs.values()):
+            raise PaperInkError("工程缺少原字体，请先导入对应的字体文件")
         strengths = [getattr(item, k) for k in VARIATION_STRENGTH_FIELDS]
         number = positive_id(int(item.id[5:]))
         if f"fill-{number:03d}" != item.id:
@@ -152,15 +174,8 @@ class Session:
             if action == "import":
                 doc = Document.open_pdf(path, self.catalog)
             else:
-                catalog = self.catalog
-                if catalog.source_path != FONTS_DEFAULT.resolve():
-                    recorded = json.loads(path.read_text("utf-8")).get("catalog_sha256")
-                    if recorded != catalog.source_sha256 and recorded not in catalog.compatible_project_sha256s:
-                        fallback = GlyphCatalog(FONTS_DEFAULT)
-                        if recorded == fallback.source_sha256:
-                            catalog = fallback
-                            if self.library:
-                                catalog.fonts.update(self.library.imported)
+                recorded = json.loads(path.read_text("utf-8")).get("catalog_sha256")
+                catalog = project_catalog(self.catalog, recorded, self.library)
                 try:
                     doc, current = Document.load_project(path, None, catalog)
                 except PaperInkError as exc:
@@ -370,7 +385,7 @@ def choose(window, extension, filename=None):
     legacy = extension == "plx" and not filename
     filters = "PenLocus (*.plx;*.paperink)" if legacy else f"{extension.upper()} (*.{extension})"
     if extension == "gcode" and not filename:
-        filters = "G-code (*.gcode;*.nc;*.tap;*.ngc)"
+        filters = "GCode (*.gcode;*.nc;*.tap;*.ngc)"
     if extension == "font":
         filters = "Writing fonts (*.ttf;*.otf;*.json;*.gz;*.txt)"
     result = None
@@ -506,6 +521,10 @@ def launch(root, *, on_start=None, hidden=False):
         except PaperInkError as exc:
             return {"error": str(exc)[:220]}
         except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError):
+            if op == "importGcode":
+                return {"error": "无法导入 G-code，请检查文件格式与毫米制直线指令"}
+            if op == "open":
+                return {"error": "工程结构或参数无效，请核对 PLX 文件及其配套底稿"}
             return {"error": "工程或排版参数无效，请检查底稿和字体版本"}
         except OSError:
             return {"error": "无法读写指定文件，请检查文件权限或更换目录"}

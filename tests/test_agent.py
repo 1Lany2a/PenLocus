@@ -338,6 +338,34 @@ class AgentTests(unittest.TestCase):
                 self.call(name, project="import.plx", output="invalid.plx", **args)
         self.assertFalse((self.folder/"invalid.plx").exists())
 
+    def test_pattern_cli_mcp_and_route(self):
+        cmd = [sys.executable, "-B", "-m", "paperink.cli", "--workspace", str(self.folder)]
+        def cli(*args):
+            return json.loads(subprocess.run(cmd + list(args), check=True, capture_output=True,
+                                             timeout=30).stdout)["result"]
+        cli("create-blank", "--output", "start.plx")
+        ids = cli("add-drawing", "start.plx", "--kind", "rect", "--points-mm", "[[10,10],[30,30]]",
+                  "--hatch", "--dashed", "--dash-pitch", "2.5", "--hatch-pitch", "1",
+                  "--hatch-angle", "60", "--output", "shape.plx")["drawing_ids"]
+        def request(i, name, **args):
+            return json.dumps(dict(jsonrpc="2.0", id=i, method="tools/call",
+                                   params=dict(name=name, arguments=args)))
+        results = self.run_stdio([json.dumps(dict(jsonrpc="2.0", id=1, method="initialize")),
+            request(2, "transform_drawings", project="shape.plx", drawing_ids=ids, effect="pattern",
+                    hatch_angle=30, output="edited.plx"),
+            request(3, "list_drawings", project="edited.plx"),
+            request(4, "render_preview", project="edited.plx", view="route"),
+            request(5, "transform_drawings", project="shape.plx", drawing_ids=ids, effect="pattern",
+                    hatch_pitch=.5, output="invalid.plx")])
+        item, = json.loads(results[2]["result"]["content"][0]["text"])["drawings"]
+        self.assertEqual((item["hatch"], item["hatch_angle"], item["dash_pitch"]), (True, 30, 2.5))
+        self.assertEqual(results[3]["result"]["content"][1]["type"], "image")
+        self.assertTrue(results[4]["result"]["isError"])
+        self.assertFalse((self.folder / "invalid.plx").exists())
+        for view in ("ink", "route"):
+            cli("render-preview", "edited.plx", "--view", view, "--output", view+".png")
+        self.assertNotEqual((self.folder / "route.png").read_bytes(), (self.folder / "ink.png").read_bytes())
+
     def test_cli_to_mcp_drawings(self):
         def cli(*args):
             cmd = [sys.executable, "-B", "-m", "paperink.cli", "--workspace", str(self.folder), *args]
