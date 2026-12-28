@@ -351,7 +351,7 @@ function hitStroke(p){
 let poly=null,eraserRadius=2;
 function finishPolyline(cancel=false){
  if(!poly)return;
- const {guide,points,owner,version}=poly;poly=null;guide.remove();
+ const {guide,points,owner,version}=poly;poly=null;guide.remove();syncHistory();
  if(!cancel&&points.length>1&&owner===page&&version===source.version)return commitStroke('polyline',[points])
 }
 function afterPolyline(action){
@@ -363,7 +363,7 @@ function afterPolyline(action){
 // before committing so the initiating button still receives its action.
 document.addEventListener('click',e=>{
  const button=e.target.closest('button');
- if(!poly||!button||sheet.contains(button))return;
+ if(!poly||!button||sheet.contains(button)||button.closest('#history'))return;
  e.preventDefault();e.stopImmediatePropagation();
  afterPolyline(()=>{if(button.isConnected)button.click()})
 },true);
@@ -414,7 +414,7 @@ function drawDown(e,at,capture){
   if(!poly){
    const guide=el('div','inkLayer');guide.style.pointerEvents='none';sheet.append(guide);
    guide.innerHTML='<svg class="sheetSvg" viewBox="0 0 '+pw()+' '+ph()+'"><path fill="none" stroke="#1d304c" stroke-width=".43" '+(dashed?'stroke-dasharray="'+pattern.dash_pitch*.6+' '+pattern.dash_pitch*.4+'"':'')+'/></svg>';
-   poly={guide,points:[],owner:page,version:source.version}
+   poly={guide,points:[],owner:page,version:source.version};syncHistory()
   }
   const last=poly.points.at(-1);
   if(!last||last[0]!==at.x||last[1]!==at.y)poly.points.push([at.x,at.y]);

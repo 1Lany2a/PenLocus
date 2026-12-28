@@ -89,6 +89,19 @@ def exercise(folder):
                 ctrlSave();true""")
             wait_for("!busy && saved===serialize()")
             assert (folder / "sample.plx").is_file()
+            for target in (1, 2):
+                js(f"go({target});true")
+                wait_for(f"page==={target} && !busy")
+                for action in ("ctrlHistory('z')", "ctrlHistory('y')",
+                               "pressButton($('undo'))", "pressButton($('redo'))"):
+                    assert js("""window.ctrlHistory=k=>view.dispatchEvent(new KeyboardEvent('keydown',
+                        {key:k,ctrlKey:true,bubbles:true,cancelable:true}));
+                        window.historyState=()=>JSON.stringify([page,pages,undo,redo]);
+                        window.beforeDraft=historyState();
+                        brush='polyline';dashed=page===2;pt(15,15);pt(60,30);!!poly""")
+                    assert js(action + ";key('Enter');!poly && !busy && historyState()===beforeDraft")
+            js("go(1);true")
+            wait_for("page===1 && !busy")
             js("dashed=true;pt(15,15);pt(60,30);pressButton($('pages').children[2]);true")
             wait_for("page===2 && !busy && !poly && pages[1].length===2 && !pages[2].length")
             js("pt(15,15);pt(40,55);ctrlSave();true")

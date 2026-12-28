@@ -100,7 +100,12 @@ function record(key='',before=snapshot()){
  if(!key||key!==lastKey||now-lastTime>700){undo.push(before);if(undo.length>90)undo.shift()}
  redo=[];lastKey=key;lastTime=now;
 }
+function syncHistory(){
+ $('undo').disabled=mode!=='edit'||(!poly&&!undo.length);
+ $('redo').disabled=mode!=='edit'||(!poly&&!redo.length)
+}
 function travel(back){
+ if(poly){finishPolyline(true);return}
  if(pendingBox){select(null);return}
  if(mode!=='edit')return;
  const from=back?undo:redo,to=back?redo:undo;if(!from.length)return;
@@ -1135,7 +1140,7 @@ function sync(){
    card.dataset.state=layout(item).overflow?'pending':'normal'
   }
  }
- $('undo').disabled=!undo.length||mode!=='edit';$('redo').disabled=!redo.length||mode!=='edit';
+ syncHistory();
  $('dirty').textContent=dirtyLabel();
  $('info').textContent=mode==='anchor'?(anchor?'已选书写原点':'请选择书写原点'):mode==='preview'?previewStatus():more.length?'已选 '+(more.length+1)+' 项':pages[page].length+' 项笔迹';
  let b=selectedItem();

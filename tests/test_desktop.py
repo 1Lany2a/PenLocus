@@ -18,6 +18,10 @@ from paperink.replay import replay_grbl
 class DesktopTests(TestCase):
     def test_native_filters(self):
         from types import SimpleNamespace
+        import sys
+        from importlib.util import find_spec
+        if sys.platform != "win32" and find_spec("webview") is None:
+            self.skipTest("Native filter parsing requires optional pywebview on this platform")
         from webview.util import parse_file_type
         from paperink.desktop import choose
         def dialog(kind, save_filename, file_types):
