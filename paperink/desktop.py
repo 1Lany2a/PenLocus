@@ -18,7 +18,7 @@ from .drawing import checked_drawings, read_strokes, transform_drawings
 from .core import _atomic_write
 from .font_library import EXTENSIONS, FontLibrary, sample
 from .machine import build_grbl_job, write_grbl_job
-from .preview import export_ink_pdf, composite_pdf_bytes, ink_pdf_bytes
+from .preview import export_ink_pdf, composite_pdf_files, ink_pdf_bytes
 from .replay import compare_grbl_job, replay_grbl
 
 
@@ -299,14 +299,13 @@ class Session:
         doc = self.snapshot(state, selected=set(numbers))
         files, reports, jobs = {}, [], {}
         machine = op in ("batchReview", "batchGcode")
-        if op == "mergedPdf":
-            files["PenLocus.pdf"] = composite_pdf_bytes(doc, numbers)
+        if op in ("mergedPdf", "fullPages"):
+            files = composite_pdf_files(doc, numbers, merge=op == "mergedPdf")
         else:
             for n in numbers:
                 try:
-                    if not machine:
-                        files[f"PenLocus-{n}.pdf"] = (ink_pdf_bytes(doc, n, allow_empty=True) if op == "inkPages"
-                                                      else composite_pdf_bytes(doc, [n]))
+                    if op == "inkPages":
+                        files[f"PenLocus-{n}.pdf"] = ink_pdf_bytes(doc, n, allow_empty=True)
                         continue
                     if n in doc.suggested_origins or not doc.calibration(n).is_valid:
                         raise PaperInkError("请重新核对本页原点")

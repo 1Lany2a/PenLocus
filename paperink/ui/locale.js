@@ -2,6 +2,8 @@
 // Translate UI text only. Keep the original copy for switching back and for command lookup.
 const localeUI=(()=>{
  const labels={
+  "不支持动态 XFA 表单，请先将底稿另存为静态 PDF": "Save the dynamic XFA form as a static PDF before exporting.",
+  "无法保留底稿表单或批注，请先将底稿另存为静态 PDF": "Cannot preserve fields or annotations. Save the background as a static PDF first.",
   "选择页面，导出笔迹、含底稿的 PDF 或逐页校对 G-code。": "Select pages for ink-only PDFs, full PDFs or G-code verification.",
   "请先选择要导出的页面": "Select at least one page to export.",
   "取消所有页面的导出选择。": "Clear all selected pages.",
@@ -522,6 +524,8 @@ const localeUI=(()=>{
   "选择书写完成后是否抬笔返回起点。": "Raise the pen and return to the starting position after writing."
 };
  const patterns=[
+  [/^第 (\d+) 页表单缺少可靠外观，请先将底稿另存为静态 PDF$/,'Unreliable form appearance on page $1. Save as a static PDF first.'],
+  [/^第 (\d+) 页表单或批注外观发生变化，已停止导出$/,'Export stopped because fields or annotations changed appearance on page $1.'],
   [/^文本 (\d+) · 绘迹 (\d+)$/,'Text $1 · Drawings $2'],
   [/^以下页面没有笔迹，无法生成 G-code · (.+)$/,'No ink for G-code on pages $1'],
   [/^已选 (\d+) \/ (\d+) 页$/,'$1 of $2 pages selected'],
