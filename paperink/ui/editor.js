@@ -135,14 +135,35 @@ function blocked(items=group()){
 }
 function toggleLock(){
  const items=group();
- if(mode!=='edit'||!items.length||pendingBox||drag)return;
+ if(mode!=='edit'||!items.length||pendingBox||drag||busy)return;
  const lock=!items.every(b=>b.locked);
- record();stopEdit();
- for(const item of items){
-  if(lock&&!item.kind)rememberFallbacks(item,currentInk(item)?.fallbacks);
-  item.locked=lock
+ const chains=new Map();
+ const pending=[];
+ if(lock)for(const item of items){
+  if(item.kind||!item.text||item.locked)continue;
+  const ink=currentInk(item);
+  if(ink?.fallbacks)chains.set(item,ink.fallbacks);
+  else pending.push(item)
  }
- inspect();paint();sync()
+ function commit(){
+  record();stopEdit();
+  for(const item of items){
+   if(chains.has(item))rememberFallbacks(item,chains.get(item));
+   item.locked=lock
+  }
+  inspect();paint();sync()
+ }
+ if(!pending.length)return commit();
+ // Resolve the exact edit before recording a single, undoable lock operation.
+ const ctx=source,index=page,keys=items.map(inkKey);
+ return perform(async()=>{
+  const results=await requestNative('layout',{version:ctx.version,page:index+1,size:sizes[index],blocks:structuredClone(pending)});
+  const live=group();
+  if(source!==ctx||index!==page||mode!=='edit'||live.length!==items.length||
+     items.some((item,i)=>item!==live[i]||inkKey(item)!==keys[i]))return;
+  pending.forEach((item,i)=>chains.set(item,results[i].fallbacks));
+  commit()
+ })
 }
 function lockButton(){
  const locked=!!selected&&group().every(b=>b.locked);

@@ -85,7 +85,7 @@ Text comes first, followed by drawings in creation order. Alternating rows rever
 
 **Ink-only PDF** exports text and drawings separately for each selected page at its original size without the background, grid, selection frames or origin. It requires no calibration.
 
-**Export PDF** includes the background and ink in individual files or one PDF in page order. **Export G-code** prompts only for unconfirmed origins and saves one verified file per page.
+**Export PDF** flattens visible forms and annotations. It includes the background and ink in individual files or one PDF in page order. **Export G-code** prompts only for unconfirmed origins and saves one verified file per page.
 
 1. Print at actual size. Align and secure the sheet. Pick a landmark visible on both the PDF and the print. Fine-tune with the magnifier, coordinates or arrow controls. One point compensates for translation only. Check rotation and print scale separately.
 2. Review the pen-down Z distance (0.01–12 mm), alternating rows, return move and dot dwell (10–5000 ms). Isolated dots require dwell. Generate and verify, inspect stroke counts, end position, feed and replay results, then save the selected pages.

@@ -560,7 +560,7 @@ class FillItem:
         """Changing a block invalidates its frozen geometry, never source PDF."""
         if self.locked:
             raise PaperInkError("书写区已锁定，请先解锁")
-        fields = {"simulation", "text", "x_mm", "y_mm", "width_mm", "height_mm", "font_size_mm", "line_height_mm", "align", "font_key", "letter_spacing_mm", "runs", "paragraphs"} | set(VARIATION_FIELDS)
+        fields = {"fallback_fonts", "simulation", "text", "x_mm", "y_mm", "width_mm", "height_mm", "font_size_mm", "line_height_mm", "align", "font_key", "letter_spacing_mm", "runs", "paragraphs"} | set(VARIATION_FIELDS)
         if not changes.keys() <= fields:
             raise PaperInkError("不支持修改字段：%s" % sorted(changes.keys() - fields))
         checked = dict(changes)
@@ -590,7 +590,12 @@ class FillItem:
         for key, value in checked.items():
             if key not in fields:
                 raise PaperInkError("不支持修改字段：%s" % key)
-            if key in ("runs", "paragraphs", "simulation"):
+            if key == "fallback_fonts":
+                if (not isinstance(value, list) or len(value) > 8 or not all(isinstance(k, str) for k in value)
+                        or len(set(value)) != len(value)):
+                    raise PaperInkError("补充字体列表无效")
+                value = value.copy()
+            elif key in ("runs", "paragraphs", "simulation"):
                 value = copy.deepcopy(value)
             elif key in ("text", "align", "font_key"):
                 if value is not None and not isinstance(value, str):
@@ -815,6 +820,8 @@ class Document:
             raise PaperInkError("字号或行距不在可用范围")
         if candidate.align not in ("left", "center", "right"):
             raise PaperInkError("对齐方式无效")
+        if any(k not in self.catalog.fonts for k in candidate.fallback_fonts):
+            raise PaperInkError("补充字体不可用")
         if candidate.font_key not in self.catalog.fonts:
             raise PaperInkError("手写字体不存在")
         # Commit only the fields that the user changed, preserving object

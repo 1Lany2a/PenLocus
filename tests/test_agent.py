@@ -62,6 +62,52 @@ class AgentTests(unittest.TestCase):
                               text="一", height_mm=20, output=f"fixed{idx}.plx")
             self.assertTrue(fixed["valid"])
 
+    def test_font_fallback_options_and_route_preview(self):
+        from tests.test_desktop import add_test_fonts
+        add_test_fonts(self.ws.catalog)
+        matches = self.call("check_glyphs", text="一A！1", fallback_limit=2)
+        self.assertEqual(matches["fallback_fonts"], ["latin", "punct"])
+        self.assertEqual(matches["missing"], ["1"])
+        self.assertEqual(self.call("check_glyphs", text="A", auto_fallback=False)["missing"], ["A"])
+        saved = self.call("update_block", project="b.plx", output="mixed.plx", block_id="fill-001",
+                          text="一AA！1", fallback_fonts=["latin", "punct", "digits"], fallback_limit=1,
+                          vertical_shift=41, variant_rate=100)
+        self.assertTrue(saved["valid"])
+        b, = self.call("list_blocks", project="mixed.plx", page=2)["blocks"]
+        self.assertEqual(b["fallback_fonts"], ["latin", "punct", "digits"])
+        self.assertEqual(b["simulation"], dict(vertical=41, variant_rate=100))
+        before = self.call("get_document_info", project="mixed.plx")
+        self.call("render_preview", project="mixed.plx", page=2, view="route", serpentine=True)
+        self.assertEqual(before, self.call("get_document_info", project="mixed.plx"))
+        for args in [dict(fallback_limit=9), dict(fallback_fonts=["bad"]), dict(fallback_fonts=["latin"]*2)]:
+            with self.assertRaises(core.PaperInkError):
+                self.call("check_glyphs", text="一A", **args)
+
+    def test_batch_output(self):
+        self.call("add_block", project="b.plx", page=1, text="一", output="two.plx", **self.rect)
+        args = dict(project="two.plx", pages=[2, 1])
+        self.call("export_pdf", output="both.pdf", **args)
+        with pymupdf.open(self.folder / "both.pdf") as pdf:
+            self.assertEqual(len(pdf), 2)
+            self.assertLess(len(pdf[0].get_drawings()), len(pdf[1].get_drawings()))
+        for tool, flags in [("export_pdf", dict(separate=True)), ("export_ink_pdf", {})]:
+            result = self.call(tool, output=tool+".pdf", **flags, **args)
+            self.assertEqual(result["outputs"], [tool+"-1.pdf", tool+"-2.pdf"])
+        for pages in [[1, 1], [], [True], [1, 3]]:
+            with self.assertRaises(core.PaperInkError):
+                self.call("export_pdf", project="two.plx", pages=pages, output="invalid.pdf")
+        (self.folder / "job-2.gcode").write_bytes(b"existing")
+        with self.assertRaises(core.PaperInkError):
+            self.call("export_gcode", output="job.gcode", **args)
+        self.assertFalse((self.folder / "job-1.gcode").exists())
+        for page, src, dst in [(1, "two.plx", "first.plx"), (2, "first.plx", "ready.plx")]:
+            self.call("set_origin", project=src, output=dst, page=page, x_mm=10, y_mm=10)
+        with patch("paperink.agent.confirm", side_effect=[True, False]) as prompt:
+            with self.assertRaises(core.PaperInkError):
+                self.call("export_gcode", project="ready.plx", pages=[1, 2], output="both.gcode")
+            self.assertEqual(prompt.call_count, 2)
+        self.assertFalse((self.folder / "both-1.gcode").exists())
+
     def test_images_and_pdf(self):
         source = self.call("render_page", project="b.plx", page=2)
         ink = self.call("render_preview", project="b.plx", page=2)

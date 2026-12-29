@@ -129,6 +129,58 @@ def project_catalog(catalog, recorded, library=None):
     return fallback
 
 
+def plan_fallbacks(catalog, item, priority, auto, limit, *, with_menus=False):
+    """Use the same font order and coverage rules for desktop, CLI and MCP."""
+    keys = list(catalog.fonts)
+    item.fallback_fonts = []
+    missing = set()
+    for key, chars in item.font_requests().items():
+        missing.update(chars - catalog.matching_chars(key, chars))
+    menus, skipped = [], []
+    if not missing:
+        return menus, skipped
+
+    # Project choices are part of the layout. The preference only limits new matches.
+    coverage = {}
+    remaining = missing.copy()
+    for key in priority:
+        if not remaining:
+            break
+        coverage[key] = catalog.matching_chars(key, missing)
+        if remaining.intersection(coverage[key]):
+            item.fallback_fonts.append(key)
+            remaining.difference_update(coverage[key])
+    if not with_menus and (not remaining or not auto or len(item.fallback_fonts) >= limit):
+        return menus, skipped
+
+    # Only optional candidates may fail. Primary, run and requested faces above are strict.
+    for i, key in enumerate(keys):
+        if key in coverage:
+            continue
+        try:
+            coverage[key] = catalog.matching_chars(key, missing)
+        except PaperInkError:
+            if key not in catalog._members:
+                raise
+            skipped.append(i)
+    slot = 0
+    while missing and (slot < len(item.fallback_fonts) or slot < limit):
+        available = [i for i, key in enumerate(keys)
+                     if key in coverage and not coverage[key].isdisjoint(missing)]
+        if not available:
+            break
+        if with_menus:
+            menus.append(available)
+        if slot == len(item.fallback_fonts):
+            if not auto:
+                break
+            best = max(available, key=lambda i: len(coverage[keys[i]] & missing))
+            item.fallback_fonts.append(keys[best])
+        missing.difference_update(coverage[item.fallback_fonts[slot]])
+        slot += 1
+    return menus, skipped
+
+
 class Session:
     """All PDF and glyph operations run in one worker. Never trust browser paths or strokes."""
 
@@ -227,52 +279,7 @@ class Session:
             raise PaperInkError("补充字体列表无效")
         priority = [self.font(i) for i in preferred]
         catalog = self.doc.catalog
-        missing = set()
-        for key, chars in item.font_requests().items():
-            missing.update(chars - catalog.matching_chars(key, chars))
-        menus, skipped = [], []
-        if not missing:
-            return menus, skipped
-
-        # Project choices are part of the layout. The preference only limits new matches.
-        coverage = {}
-        remaining = missing.copy()
-        for key in priority:
-            if not remaining:
-                break
-            coverage[key] = catalog.matching_chars(key, missing)
-            if remaining.intersection(coverage[key]):
-                item.fallback_fonts.append(key)
-                remaining.difference_update(coverage[key])
-        if not with_menus and (not remaining or not auto or len(item.fallback_fonts) >= limit):
-            return menus, skipped
-
-        # Only optional candidates may fail. Primary, run and requested faces above are strict.
-        for i, key in enumerate(self.keys):
-            if key in coverage:
-                continue
-            try:
-                coverage[key] = catalog.matching_chars(key, missing)
-            except PaperInkError:
-                if key not in catalog._members:
-                    raise
-                skipped.append(i)
-        slot = 0
-        while missing and (slot < len(item.fallback_fonts) or slot < limit):
-            available = [i for i, key in enumerate(self.keys)
-                         if key in coverage and not coverage[key].isdisjoint(missing)]
-            if not available:
-                break
-            if with_menus:
-                menus.append(available)
-            if slot == len(item.fallback_fonts):
-                if not auto:
-                    break
-                best = max(available, key=lambda i: len(coverage[self.keys[i]] & missing))
-                item.fallback_fonts.append(self.keys[best])
-            missing.difference_update(coverage[item.fallback_fonts[slot]])
-            slot += 1
-        return menus, skipped
+        return plan_fallbacks(catalog, item, priority, auto, limit, with_menus=with_menus)
 
     def item(self, p, b, size=None):
         text = b["text"]

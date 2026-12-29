@@ -1,4 +1,4 @@
 interface:
   display_name: "域笔PenLocus"
-  short_description: "为写字机排版文字、编辑绘迹、导入 G-code 并核对书写原点"
+  short_description: "为写字机排版文字、补齐缺字、逐页校验并导出 PDF 或 G-code"
   default_prompt: "请用 $penlocus 按实物纸张尺寸在底稿上安排文字和所需绘迹，检查排版并交付可编辑工程和预览。"
