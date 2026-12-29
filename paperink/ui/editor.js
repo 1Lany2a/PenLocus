@@ -138,7 +138,10 @@ function toggleLock(){
  if(mode!=='edit'||!items.length||pendingBox||drag)return;
  const lock=!items.every(b=>b.locked);
  record();stopEdit();
- for(const item of items)item.locked=lock;
+ for(const item of items){
+  if(lock&&!item.kind)rememberFallbacks(item,currentInk(item)?.fallbacks);
+  item.locked=lock
+ }
  inspect();paint();sync()
 }
 function lockButton(){

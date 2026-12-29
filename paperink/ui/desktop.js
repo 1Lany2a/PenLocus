@@ -112,8 +112,15 @@ function save(){
  if(pendingBox)select(null);
  if(!source||mode==='anchor')return;
  perform(async()=>{
-  const snapshot=serialize(),name=await requestNative('save',payload());
-  if(name){saved=snapshot;sync();toast('工程已保存 · '+name)}
+  const snapshot=serialize(),result=await requestNative('save',{...payload(),returnFallbacks:true});
+  if(!result)return;
+  if(serialize()===snapshot){
+   for(const items of pages)for(const b of items){
+    if(!b.kind)rememberFallbacks(b,result.fallbacks[b.id])
+   }
+   saved=serialize()
+  }else saved=snapshot;
+  sync();toast('工程已保存 · '+result.name)
  })
 }
 
@@ -148,6 +155,12 @@ let layoutTimer,computing=false;
 function inkKey({locked,...geometry}){
  return JSON.stringify([fontRevision(),geometry])
 }
+function rememberFallbacks(block,chain){
+ if(!chain||(!chain.length&&!block.fallbacks?.length))return;
+ const cached=currentInk(block);
+ block.fallbacks=chain.slice();
+ if(cached)cached.key=inkKey(block)
+}
 function currentInk(b){
  if(b.kind)return null;
  const item=inkCache.get(b.id);
@@ -173,7 +186,14 @@ async function typeset(){
   blocks.forEach((b,n)=>{
    const key=inkKey(b),live=pages[i].find(x=>x.id===b.id);
    if(!live||key!==inkKey(live))return;
-   inkCache.set(b.id,{...results[n],key,x:b.x,y:b.y})
+   inkCache.set(b.id,{...results[n],key,x:b.x,y:b.y});
+   const skipped=results[n].skippedFonts||[];
+   const seen=ctx.skippedFonts??=new Set();
+   const fresh=skipped.filter(index=>!seen.has(index));
+   if(fresh.length){
+    fresh.forEach(index=>seen.add(index));
+    toast('已跳过不可用的候选字体 · '+fresh.map(index=>fonts[index]).slice(0,3).join('、'))
+   }
   });
   if(i===page){
    if(mode==='preview'&&pages[i].some(b=>layout(b).overflow)){mode='edit';ready();return}

@@ -301,7 +301,11 @@ class GlyphCatalog:
             if key not in self._member_chars:
                 data = self._resident.get(key)
                 if data is None:
-                    data = self._member_font(key)["variants"]
+                    data = self._member_font(key).get("variants")
+                    if (not isinstance(data, dict) or len(data) != self._members[key]["declared_count"]
+                            or any(len(char) != 1 or not isinstance(entries, list) or not entries
+                                   for char, entries in data.items())):
+                        raise PaperInkError("字库成员格式不受支持：%s" % self._members[key]["name"])
                 self._member_chars[key] = frozenset(c for c, variants in data.items() if variants)
             return self._member_chars[key].intersection(chars)
         variants = self._font(key)["variants"]

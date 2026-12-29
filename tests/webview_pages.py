@@ -253,7 +253,18 @@ def exercise(folder):
             wait_for("$('fallback0Options')?.matches(':popover-open')")
             js("[...$('fallback0Options').children].find(el=>el.textContent==='other').click();true")
             wait_for("group().every(b=>b.fallbacks[0]===3)")
-            js("remove();select(null);true")
+            js("""select(group().find(b=>b.text==='一A！1').id);
+                batch({fallbacks:[]});true""")
+            wait_for("currentInk(selectedItem())?.fallbacks.length===3")
+            js("toggleLock();settings.fallbackLimit=1;refreshFontLayouts();true")
+            wait_for("currentInk(selectedItem())?.fallbacks.length===3 && !!$('fallback2')")
+            assert js("selectedItem().locked && !layout(selectedItem()).overflow")
+            js("""toggleLock();settings.fallbackLimit=3;batch({fallbacks:[]});$('save').click();true""")
+            wait_for("!busy && saved===serialize() && selectedItem().fallbacks.length===3")
+            js("settings.fallbackLimit=1;refreshFontLayouts();true")
+            wait_for("currentInk(selectedItem())?.fallbacks.length===3 && !layout(selectedItem()).overflow")
+            js("""settings.fallbackLimit=3;select(shortBlock,[selected],shortBlock,true);
+                remove();select(null);true""")
             wait_for("!visibleCards().length")
             js("""$('sizeUp').click();$('align1').click();
                 add(make('',10,10,60,20));inline.value='一';inline.dispatchEvent(new Event('input'));

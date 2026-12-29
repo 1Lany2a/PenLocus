@@ -31,7 +31,7 @@ const buttonNotes={
  'effect-right':['右旋','将选中的绘迹绕共同中心顺时针旋转 90°。'],
  'effect-flip_x':['水平翻转','以选区中央的竖线为轴，左右翻转所选绘迹。'],
  'effect-flip_y':['垂直翻转','以选区中央的横线为轴，上下翻转所选绘迹。'],
- '锁定笔迹':['锁定笔迹','锁定所选文本和绘迹，防止编辑、移动或删除。'],
+ '锁定笔迹':['锁定笔迹','防止编辑、移动或删除所选笔迹，同时保留当前匹配的补充字体。'],
  '解锁笔迹':['解锁笔迹','解除选中笔迹的保护，恢复编辑、移动和删除操作。'],
  '复制笔迹':['复制笔迹','复制所选笔迹，使用 Ctrl + V 粘贴。','Ctrl + C'],
  '粘贴笔迹':['粘贴笔迹','在当前鼠标位置粘贴之前复制的笔迹。','Ctrl + V'],
@@ -117,14 +117,14 @@ function controlNote(t){
  if(t.matches('.variantControl'))return ['单字多形频率','调节同一个字使用其他字形的概率，只有提供多种字形的字体才生效。'];
  if(t.matches('.parameterRow:has(#verticalShift)'))return ['上下浮动','随机改变每个字的上下位置，设为 0% 可关闭浮动。'];
  if(t.matches('#fontList [role=option]'))return ['预览字体','悬停试写，点击应用到选中文字或整个书写区。'];
- if(t.matches('#fallbackLimitOptions [role=option]'))return ['补充上限','每个文本框最多使用的补充字体数量，不含主字体。'];
+ if(t.matches('#fallbackLimitOptions [role=option]'))return ['补充上限','限制每个书写区新增匹配的补充字体总数，不含主字体。已保存或指定的字体会保留。'];
  if(t.matches('[id^=fallback][role=option]')){
   if(text==='自动')return [text,'从这里开始重新自动匹配补充字体，保留左侧选择。'];
   if(text==='移除补充字体')return [text,'移除此项及右侧的补充字体，保留左侧选择。'];
   return ['选择补充字体','只补齐左侧字体缺少的字符，优先使用靠左的字体。']
  }
  if(t.matches('.fallbackPicker'))return ['补充字体','从左到右补齐缺字，已能显示的字符保持原字体。'];
- if(id==='fallbackLimit')return ['补充上限','每个文本框最多使用的补充字体数量，不含主字体。'];
+ if(id==='fallbackLimit')return ['补充上限','限制每个书写区新增匹配的补充字体总数，不含主字体。已保存或指定的字体会保留。'];
  if(text==='自动补充缺字')return [text,'优先选用能补齐更多缺字的字体，关闭后可手动选择。'];
  if(id==='exportAll')return t.getAttribute('aria-pressed')==='true'?['取消全选','取消所有页面的导出选择。']:['全选','选中全部页面，按页码顺序导出。'];
  if(t.matches('.exportPage'))return ['选择导出页','点击选中或取消本页，可同时选择多页。'];
