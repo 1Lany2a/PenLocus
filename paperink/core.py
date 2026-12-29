@@ -25,7 +25,7 @@ from typing import Any
 
 import pymupdf as fitz
 
-from .variation import corrected_strokes, correction_choices, transform_glyph
+from .variation import corrected_strokes, correction_choices, transform_glyph, glyph_stream_seed
 from .open_strokes import OPEN_DATA, demo_catalog, read_medians
 
 
@@ -188,6 +188,7 @@ class GlyphCatalog:
         self.fonts = {}
         self._members = {}
         self._resident = OrderedDict()
+        self._member_chars = {}
         if raw.get("schema") == FONT_COLLECTION_SCHEMA:
             self._init_collection(raw)
             return
@@ -293,6 +294,22 @@ class GlyphCatalog:
         if self.synthetic_fixture != (raw.get("__synthetic_test_only") is True):
             raise PaperInkError("字库成员来源标记不符：%s" % member["name"])
         return font
+
+    def matching_chars(self, key, chars):
+        # Index lazy collection members without decoding every stroke or evicting active faces.
+        if key in self._members:
+            if key not in self._member_chars:
+                data = self._resident.get(key)
+                if data is None:
+                    data = self._member_font(key).get("variants")
+                    if (not isinstance(data, dict) or len(data) != self._members[key]["declared_count"]
+                            or any(len(char) != 1 or not isinstance(entries, list) or not entries
+                                   for char, entries in data.items())):
+                        raise PaperInkError("字库成员格式不受支持：%s" % self._members[key]["name"])
+                self._member_chars[key] = frozenset(c for c, variants in data.items() if variants)
+            return self._member_chars[key].intersection(chars)
+        variants = self._font(key)["variants"]
+        return {c for c in chars if variants.get(c)}
 
     def sample_variants(self, key, chars):
         # Browsing the library should not evict fonts in use by the document.
@@ -510,10 +527,11 @@ class FillItem:
     paragraphs: dict = field(default_factory=dict)
     locked: bool = False
     simulation: dict = field(default_factory=dict)
+    fallback_fonts: list[str] = field(default_factory=list)
 
     @staticmethod
     def validate_simulation(settings):
-        limits = {"vertical": (0, 100), "rate": (0, 100), "strength": (0, 100),
+        limits = {"variant_rate": (0, 100), "vertical": (0, 100), "rate": (0, 100), "strength": (0, 100),
                   "pair": (0, 100), "height": (25, 75), "gap": (0, 5)}
         if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct"}:
             raise PaperInkError("手写模拟参数无效")
@@ -527,11 +545,22 @@ class FillItem:
             if not low <= _finite(settings[name], name) <= high:
                 raise PaperInkError("手写模拟参数超出范围")
 
+    def font_requests(self):
+        # Run keys use the UTF-16 offsets exposed by the editor.
+        requests = {}
+        pos = 0
+        for char in self.text:
+            if char not in " \t\r\n":
+                key = self.runs.get(str(pos), {}).get("font", self.font_key)
+                requests.setdefault(key, set()).add(char)
+            pos += 2 if ord(char) > 0xffff else 1
+        return requests
+
     def edit(self, **changes):
         """Changing a block invalidates its frozen geometry, never source PDF."""
         if self.locked:
             raise PaperInkError("书写区已锁定，请先解锁")
-        fields = {"simulation", "text", "x_mm", "y_mm", "width_mm", "height_mm", "font_size_mm", "line_height_mm", "align", "font_key", "letter_spacing_mm", "runs", "paragraphs"} | set(VARIATION_FIELDS)
+        fields = {"fallback_fonts", "simulation", "text", "x_mm", "y_mm", "width_mm", "height_mm", "font_size_mm", "line_height_mm", "align", "font_key", "letter_spacing_mm", "runs", "paragraphs"} | set(VARIATION_FIELDS)
         if not changes.keys() <= fields:
             raise PaperInkError("不支持修改字段：%s" % sorted(changes.keys() - fields))
         checked = dict(changes)
@@ -561,7 +590,12 @@ class FillItem:
         for key, value in checked.items():
             if key not in fields:
                 raise PaperInkError("不支持修改字段：%s" % key)
-            if key in ("runs", "paragraphs", "simulation"):
+            if key == "fallback_fonts":
+                if (not isinstance(value, list) or len(value) > 8 or not all(isinstance(k, str) for k in value)
+                        or len(set(value)) != len(value)):
+                    raise PaperInkError("补充字体列表无效")
+                value = value.copy()
+            elif key in ("runs", "paragraphs", "simulation"):
                 value = copy.deepcopy(value)
             elif key in ("text", "align", "font_key"):
                 if value is not None and not isinstance(value, str):
@@ -577,7 +611,7 @@ class FillItem:
 
     def to_dict(self):
         return {key: getattr(self, key) for key in self.__dataclass_fields__
-                if key not in ("runs", "paragraphs", "letter_spacing_mm", "locked", "simulation") or getattr(self, key)}
+                if key not in ("runs", "paragraphs", "letter_spacing_mm", "locked", "simulation", "fallback_fonts") or getattr(self, key)}
 
     @classmethod
     def from_dict(cls, data):
@@ -585,6 +619,10 @@ class FillItem:
         if set(data) - allowed:
             raise PaperInkError("填写块含未知字段")
         obj = cls(**{key: copy.deepcopy(data[key]) for key in allowed if key in data})
+        if (not isinstance(obj.fallback_fonts, list) or len(obj.fallback_fonts) > 8
+                or any(not isinstance(k, str) for k in obj.fallback_fonts)
+                or len(set(obj.fallback_fonts)) != len(obj.fallback_fonts)):
+            raise PaperInkError("补充字体列表无效")
         for key, old_default in LEGACY_VARIATION_DEFAULTS.items():
             if key not in data:
                 setattr(obj, key, old_default)
@@ -782,6 +820,8 @@ class Document:
             raise PaperInkError("字号或行距不在可用范围")
         if candidate.align not in ("left", "center", "right"):
             raise PaperInkError("对齐方式无效")
+        if any(k not in self.catalog.fonts for k in candidate.fallback_fonts):
+            raise PaperInkError("补充字体不可用")
         if candidate.font_key not in self.catalog.fonts:
             raise PaperInkError("手写字体不存在")
         # Commit only the fields that the user changed, preserving object
@@ -855,6 +895,42 @@ class Document:
         missing, overflow, placements, content = set(), False, [], []
         page_w, page_h = self.page_sizes_mm[item.page_number - 1]
         corrections = correction_choices(item)
+        variant_rate = item.simulation.get("variant_rate", 0)
+        previous = {}
+        # Group lookups by face so a long mixed paragraph does not churn the two-font cache.
+        glyphs = {}
+        for key, chars in item.font_requests().items():
+            variants = self.catalog._font(key)["variants"]
+            for char in chars:
+                glyphs[key, char] = variants.get(char)
+        unresolved = {pair for pair, options in glyphs.items() if not options}
+        for key in item.fallback_fonts:
+            if not unresolved:
+                break
+            variants = self.catalog._font(key)["variants"]
+            for pair in tuple(unresolved):
+                choices = variants.get(pair[1])
+                if choices:
+                    glyphs[pair] = choices
+                    unresolved.remove(pair)
+
+        def choose_glyph(primary, char, position):
+            choices = glyphs[primary, char]
+            if not choices:
+                return None
+            if len(choices) == 1 or not variant_rate:
+                return choices[0]
+            face = choices[0].font_key
+            identity = (face, char)
+            last = previous.get(identity)
+            index = last or 0
+            if last is not None:
+                draw = glyph_stream_seed(item.variation_seed, position, char, face, item.id + ":variant")
+                if draw % 10000 < variant_rate * 100:
+                    index = (last + 1 + (draw // 10000) % (len(choices) - 1)) % len(choices)
+            previous[identity] = index
+            return choices[index]
+
         marks = {}
         placed_rows = []
         offset = 0
@@ -876,7 +952,7 @@ class Document:
                     glyph = None
                 else:
                     key = style.get("font", item.font_key)
-                    glyph = self.catalog.resolve(key, ch, None)
+                    glyph = choose_glyph(key, ch, pos)
                     if glyph is None:
                         missing.add(ch)
                     advance = (glyph.advance_mm if glyph else 6.85) * scale + 0.22 * scale
@@ -1266,7 +1342,7 @@ class Document:
                                       for items in self._fills.values() for i in items) else SCHEMA
         if self.page_sizes_mm != self.pdf_page_sizes_mm or any(i.locked for items in self._fills.values() for i in items):
             schema = PAPER_SCHEMA
-        if export_options.get("serpentine") or any(i.simulation for items in self._fills.values() for i in items):
+        if export_options.get("serpentine") or any(i.simulation or i.fallback_fonts for items in self._fills.values() for i in items):
             schema = SIMULATION_SCHEMA
         drawings = {str(p): copy.deepcopy(items) for p, items in self.drawings.items() if items}
         if drawings:
@@ -1370,6 +1446,8 @@ class Document:
             items = []
             for record in records:
                 item = FillItem.from_dict(record)
+                if any(key not in catalog.fonts for key in item.fallback_fonts):
+                    raise PaperInkError("工程缺少补充字体，请先在字体库导入原字体文件后再打开")
                 for font in [item.font_key, *(style.get("font") for style in item.runs.values())]:
                     if isinstance(font, str) and font.startswith("local-") and font not in catalog.fonts:
                         raise PaperInkError("工程缺少本地字体，请先在字体库导入原字体文件后再打开")

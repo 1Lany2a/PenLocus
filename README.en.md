@@ -1,10 +1,10 @@
-# PenLocus
+# PenLocus 1.2.0
 
 [简体中文](README.md) · **English** · [Full feature guide](docs/FEATURES.en.md) · [中文功能指南](docs/FEATURES.md) · [Illustrated guide](docs/GUIDE.md) · [Automation](docs/AUTOMATION.md) · [Fonts](FONTS.md) · [Third-party notices](THIRD_PARTY.md)
 
 PenLocus helps a pen plotter write in the right boxes on a printed form. Open the matching PDF, place text and drawings over it, mark a reference point, then export GRBL G-code. Load the file in your plotter's controller software. PenLocus works offline and never drives the machine.
 
-> **Check the version and paper size.** The v1.1.0 installer supports A4 only (210 × 297 mm). The source version described here adds per-page dimensions, drawing tools and English. Print at actual size (100%) with “Fit to page” turned off.
+> Check the physical dimensions on each page. Print at 100% and disable automatic scaling.
 
 ![Placing three text boxes on a plant observation sheet in the Chinese interface](docs/screenshots/edit.png)
 
@@ -12,9 +12,19 @@ PenLocus helps a pen plotter write in the right boxes on a printed form. Open th
 
 For Windows 10 or 11 x64, choose an MSI or portable ZIP from [Releases](https://github.com/1Lany2a/PenLocus/releases). Run the installer, or extract the entire archive before opening `PenLocus.exe`. Both require [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Packaged builds include Python.
 
-In a build with the language selector, open **设置 → 界面语言**, choose **English** and click **保存设置**. The change takes effect immediately and persists for the current Windows user. To switch back, choose **Settings → Language → 简体中文 → Save settings**. This changes the desktop interface only. Your text, font names and project coordinates stay intact.
+Open **设置 → 界面语言**, choose **English** and click **保存设置**. The change takes effect immediately and persists for the current Windows user. To switch back, choose **Settings → Language → 简体中文 → Save settings**. This changes the desktop interface only. Your text, font names and project coordinates stay intact.
 
-If the release lacks these controls, [run from source](#run-from-source). Some earlier screenshots show the Chinese interface.
+## New in 1.2.0
+
+Select pages in **Export**. Save a static PDF with the visible background, fields and ink in page order or as separate files. Interactive form fields and annotation objects are flattened. Ink-only PDF and G-code create one file per page.
+
+![Page selection and three export options](docs/screenshots/export-en.png)
+
+- Fallback fonts fill gaps from left to right. Locking or saving keeps matched fonts even if you lower the limit later. New boxes inherit the primary font.
+- Vary vertical position and choose how often to alternate glyph forms when available.
+- In the path preview, use the serpentine icon to compare line directions without changing export settings.
+
+[Installation and verification](docs/INSTALL.md) · [Release notes](docs/RELEASE.md)
 
 ## Why the origin matters
 
@@ -30,7 +40,7 @@ When the next copy sits slightly farther to the right, align the pen over the sa
 2. In **Text**, drag a box and type. Double-click to edit, drag an edge to resize, or select a few characters to change their formatting. In **Draw**, add a line or a shape.
 3. Use **Preview → Overlay** to check alignment or **Ink only** to inspect the new strokes. Resolve missing glyphs and overflow before export.
 4. Press **Ctrl+K** and mark a clear intersection. Fine-tune the point in the magnifier. Save the `.plx` project and keep its companion PDF beside it.
-5. Choose **Export → Review G-code**. Check the pen-down distance, writing order, return move and dot dwell. Run **Generate and verify**, then save the file.
+5. Choose **Export → Export G-code**. Check the pen-down distance, writing order, return move and dot dwell. Run **Generate and verify**, then save the file.
 6. Inspect travel in the controller software. Secure the paper and align the tip directly above the chosen origin. For a 3 mm pen-down setting, start 3 mm above the sheet and set work Z to zero there. Check that your machine uses the expected axis directions and Z convention before running anything. Test with the pen clear of the sheet first, then use scrap paper.
 
 **Simulation checks the generated paths. It cannot measure travel limits, pen pressure, clearance or physical alignment.**
@@ -100,7 +110,7 @@ Desktop limits include 160 MB per PDF or project, 48 MB per font including decom
 
 The CLI returns UTF-8 JSON. The local MCP server uses standard input and output and can return preview images. The [PenLocus skill](skills/penlocus/SKILL.md) explains placement, millimeter conversion and verification. See the [automation guide](docs/AUTOMATION.md) for setup and examples.
 
-The current source provides 32 tools. Use hyphens in CLI commands in place of MCP underscores. Edits create new files in the chosen workspace. Font imports persist locally. An agent can propose an origin. G-code export still requires local human confirmation.
+The CLI and MCP server share 33 tools. Use hyphens in CLI commands in place of MCP underscores. Edits create new files in the chosen workspace. Font imports persist locally. An agent can propose an origin. G-code export still requires local human confirmation.
 
 | Task | MCP tools |
 | --- | --- |
@@ -112,11 +122,11 @@ The current source provides 32 tools. Use hyphens in CLI commands in place of MC
 | Batch drawing actions | `move_drawings`, `copy_drawings`, `transform_drawings`, `set_drawings_locked`, `delete_drawings` |
 | Format and protect | `format_selection`, `set_blocks_locked` |
 | Validate and preview | `validate_layout`, `render_preview`, `set_origin` |
-| Export | `set_export_options`, `export_ink_pdf`, `export_gcode` |
+| Export | `set_export_options`, `export_pdf`, `export_ink_pdf`, `export_gcode` |
 
 ## Run from source
 
-Use Windows x64 and Python 3.14. The repository excludes local fonts. The stroke installer downloads pinned open data and checks its SHA-256 digest. Without that data or imported fonts the practice set contains only 一二三十.
+Use Windows x64 and Python 3.14. The stroke installer downloads pinned data and verifies its SHA-256 digest. Without it, the default practice set contains only 一二三十.
 
 ```powershell
 python -m venv .venv
@@ -141,4 +151,4 @@ Publish matching source, build scripts, third-party source instructions and chec
 
 ## License
 
-PenLocus is licensed under [AGPL-3.0-only](LICENSE). Free and commercial use are allowed. When distributing the software or a modified version, retain the [PenLocus attribution](NOTICE) and provide corresponding source under the license. Internal use and ordinary output documents and commands require no extra credit. Section 13 covers modified versions offered for remote interaction over a network. The independent font data retains its [Arphic Public License](ARPHICPL.TXT).
+PenLocus is licensed under [AGPL-3.0-only](LICENSE). Free and commercial use are allowed. When distributing the software or a modified version, retain the [PenLocus attribution](NOTICE) and provide corresponding source under the license. Internal use and ordinary output documents and commands require no extra credit. Section 13 covers modified versions offered for remote interaction over a network. The Arphic stroke data retains its [Arphic Public License](ARPHICPL.TXT).

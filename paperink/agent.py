@@ -5,29 +5,32 @@ import ctypes
 import io
 import json
 import math
+import copy
 import os
 from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .core import (Document, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
+from .core import (Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    preferred_font_asset)
-from .desktop import Session, project_catalog, theme_path
+from .desktop import Session, plan_fallbacks, project_catalog, theme_path
 from .drawing import (MAX_ITEMS, MAX_POINTS, checked_drawings, drawing_item, erase_drawings,
                       read_strokes, transform_drawings)
 from .font_library import EXTENSIONS, FontLibrary, sample_strokes
 from .machine import build_grbl_job
-from .preview import ink_pdf_bytes
+from .preview import composite_pdf_files, ink_pdf_bytes
 from .replay import compare_grbl_job, replay_grbl
 
 LIMIT = 160 * 1024 * 1024
 RECT = "x_mm y_mm width_mm height_mm"
 STYLE = "font_key font_size_mm letter_spacing_mm line_height_mm align random_handwriting random_strength"
-CORRECTIONS = {
+FALLBACK = "fallback_fonts auto_fallback fallback_limit"
+SIMULATION = {
+    "vertical_shift": "vertical", "variant_rate": "variant_rate",
     "random_correction": "correct", "correction_rate": "rate", "correction_strength": "strength",
     "pair_chance": "pair", "strike_height": "height", "rewrite_gap_mm": "gap", "correction_seed": "seed",
 }
-STYLE += " variation_seed " + " ".join((*VARIATION_STRENGTH_FIELDS, *CORRECTIONS))
+STYLE += " variation_seed " + " ".join((*VARIATION_STRENGTH_FIELDS, *SIMULATION))
 PAPER = {"A3": (297, 420), "A4": (210, 297), "A5": (148, 210), "A6": (105, 148),
          "B4": (250, 353), "B5": (176, 250), "B5-JIS": (182, 257), "B6": (125, 176),
          "Letter": (215.9, 279.4), "Legal": (215.9, 355.6)}
@@ -46,7 +49,7 @@ TOOLS = {
     "import_font": ("将工作目录内指定字体持久导入本机域笔字体库，返回字体键", "font_file", ""),
     "render_font": ("预览字体实际笔迹 PNG，可提供最多 16 个字符", "font_key", "project text output"),
     "list_fonts": ("按名称搜索字体并列出字体键及字数，可指定工程", "", "project query"),
-    "check_glyphs": ("检查缺字，可指定工程和字体键", "text", "project font_key"),
+    "check_glyphs": ("检查缺字，可指定工程和字体键", "text", "project font_key " + FALLBACK),
     "list_drawings": ("仅列出本页绘迹的数字 ID、形状、毫米位置、锁定及虚线状态", "project", "page"),
     "erase_drawings": ("沿纸面轨迹擦除本页未锁定绘迹，半径以毫米计，单点可局部擦除", "project output points_mm radius_mm", "page"),
     "add_drawing": ("添加一道自由笔或形状，使用纸面绝对毫米坐标", "project output kind points_mm", "page dashed hatch dash_pitch hatch_pitch hatch_angle"),
@@ -58,20 +61,29 @@ TOOLS = {
     "set_drawings_locked": ("按 ID 批量锁定或解锁绘迹，解锁需用户同意", "project output drawing_ids locked", "page"),
     "delete_drawings": ("在新工程中移除指定绘迹", "project output drawing_ids", "page"),
     "list_blocks": ("列出本页书写区、位置和样式", "project", "page"),
-    "add_block": ("创建书写区，坐标和尺寸单位为毫米，另存工程", "project output text " + RECT, "page " + STYLE),
-    "update_block": ("按 ID 修改书写区并另存。替换正文会重置局部格式", "project output block_id", "text " + RECT + " " + STYLE),
+    "add_block": ("创建书写区，坐标和尺寸单位为毫米，另存工程", "project output text " + RECT, "page " + STYLE + " " + FALLBACK),
+    "update_block": ("按 ID 修改书写区并另存。替换正文会重置局部格式", "project output block_id", "text " + RECT + " " + STYLE + " " + FALLBACK),
     "set_blocks_locked": ("按 ID 批量锁定或解锁同页书写区，解锁需用户同意", "project output block_ids locked", ""),
     "format_selection": ("设置局部字体、字号或字间距，按字符从 0 计数，含起点不含终点",
                          "project output block_id start end", "font_key font_size_mm letter_spacing_mm"),
     "delete_block": ("在新工程中移除指定书写区", "project output block_id", ""),
-    "render_preview": ("预览叠加效果、纯笔迹或抬落笔路径", "project", "page dpi output view"),
+    "render_preview": ("预览叠加效果、纯笔迹或抬落笔路径", "project", "page dpi output view serpentine"),
     "validate_layout": ("逐块检查本页缺字、溢出及空内容", "project", "page"),
     "set_origin": ("在新工程中建议本页原点，待用户核对", "project output x_mm y_mm", "page"),
-    "export_ink_pdf": ("仅导出通过校验的本页新增笔迹 PDF", "project output", "page"),
+    "export_pdf": ("导出含底稿和笔迹的静态 PDF，默认按页码合并，不保留交互字段或批注对象",
+                   "project output", "page pages separate"),
+    "export_ink_pdf": ("逐页导出新增笔迹 PDF，不含底稿", "project output", "page pages"),
     "set_export_options": ("另存本工程的出码设置，不生成设备指令", "project output", EXPORT),
-    "export_gcode": ("本机弹窗确认原点与参数后导出 GRBL 文件，绝不连接设备", "project output", "page serpentine"),
+    "export_gcode": ("本机弹窗确认原点与参数后导出 GRBL 文件，绝不连接设备", "project output", "page pages serpentine"),
 }
 FIELDS = {
+    "pages": dict(type="array", items=dict(type="integer", minimum=1), minItems=1, uniqueItems=True,
+                  description="从 1 开始，不能与 page 混用。多页分开保存时在文件名后追加页码"),
+    "separate": dict(type="boolean", description="每页单独输出 PDF，默认按页码合并"),
+    "fallback_fonts": dict(type="array", items=dict(type="string", minLength=1, maxLength=255),
+                           uniqueItems=True, maxItems=8, description="依次补字的字体键，空列表清除原有选择"),
+    "auto_fallback": dict(type="boolean", description="自动匹配缺字。新建和检查默认开启，更新默认保留原有选择"),
+    "fallback_limit": dict(type="integer", minimum=1, maximum=8, description="补充上限，默认 3，不截断已有或指定字体"),
     "page": dict(type="integer", minimum=1, default=1, description="从 1 开始的页码"),
     "dpi": dict(type="integer", minimum=36, maximum=200, default=110),
     "text": dict(type="string", maxLength=20000),
@@ -120,7 +132,7 @@ for key in (RECT + " font_size_mm letter_spacing_mm line_height_mm").split():
     FIELDS[key] = dict(type="number", minimum=0)
 
 
-for key in (*VARIATION_STRENGTH_FIELDS, "correction_rate", "correction_strength", "pair_chance"):
+for key in (*VARIATION_STRENGTH_FIELDS, "vertical_shift", "variant_rate", "correction_rate", "correction_strength", "pair_chance"):
     FIELDS[key] = dict(type="number", minimum=0, maximum=100, description="百分比")
 for key in ("variation_seed", "correction_seed"):
     FIELDS[key] = dict(type="integer", minimum=0, maximum=2**32-1, description="更换种子可重新生成")
@@ -156,6 +168,14 @@ def validate(name, args):
                     isinstance(pt, list) and len(pt) == 2 and all(
                         type(v) in (int, float) and 0 <= v <= 2000 for v in pt) for pt in value):
                 raise PaperInkError("请提供有效的毫米坐标列表")
+        elif key == "pages":
+            if ("page" in args or not value or not all(type(n) is int and n > 0 for n in value)
+                    or len(set(value)) != len(value)):
+                raise PaperInkError("请使用不重复的正整数页码，不能同时指定 page 和 pages")
+        elif key == "fallback_fonts":
+            if (len(value) > 8 or not all(isinstance(k, str) and 1 <= len(k) <= 255 for k in value)
+                    or len(set(value)) != len(value)):
+                raise PaperInkError("补充字体列表无效")
         elif key == "drawing_ids":
             if (not 1 <= len(value) <= MAX_ITEMS or not all(type(v) is int and 1 <= v < 2**53-1 for v in value)
                     or len(set(value)) != len(value)):
@@ -334,7 +354,17 @@ def edit_drawings(doc, page, name, args, import_path=None):
     return result
 
 
-def edit_block(doc, block, args):
+def resolve_fonts(catalog, item, args, auto):
+    preferred = args.get("fallback_fonts", item.fallback_fonts)
+    if any(key not in catalog.fonts for key in preferred):
+        raise PaperInkError("补充字体不可用，请用 list_fonts 查看字体键")
+    _, skipped = plan_fallbacks(catalog, item, preferred, args.get("auto_fallback", auto),
+                                args.get("fallback_limit", 3))
+    keys = list(catalog.fonts)
+    return dict(fallback_fonts=item.fallback_fonts, skipped_fonts=[keys[i] for i in skipped])
+
+
+def edit_block(doc, block, args, *, new=False):
     changes = {k: args[k] for k in ("text " + RECT + " " + STYLE).split() if k in args}
     if "random_handwriting" in changes:
         changes["variation_enabled"] = changes.pop("random_handwriting")
@@ -342,12 +372,21 @@ def edit_block(doc, block, args):
         strength = changes.pop("random_strength")
         for field in VARIATION_STRENGTH_FIELDS:
             changes.setdefault(field, strength)
-    settings = {field: changes.pop(k) for k, field in CORRECTIONS.items() if k in changes}
+    settings = {field: changes.pop(k) for k, field in SIMULATION.items() if k in changes}
     if settings:
         changes["simulation"] = {**block.simulation, **settings}
+    result = {}
+    if new or any(k in args for k in FALLBACK.split()) or "text" in changes or "font_key" in changes:
+        trial = copy.copy(block)
+        trial.edit(**changes)
+        if trial.font_key not in doc.catalog.fonts:
+            raise PaperInkError("手写字体不存在")
+        result = resolve_fonts(doc.catalog, trial, args, new)
+        changes["fallback_fonts"] = trial.fallback_fonts
     if not changes:
         raise PaperInkError("请指定需要修改的属性")
     doc.update_fill(block.id, **changes)
+    return result
 
 
 def format_selection(doc, block, args):
@@ -512,6 +551,41 @@ class Workspace:
             raise PaperInkError("文件不存在或超过 160 MB")
         return p
 
+    def export_pages(self, doc, name, args, page):
+        numbers = sorted(args.get("pages", [page]))
+        machine = name == "export_gcode"
+        suffix = ".gcode" if machine else ".pdf"
+        separate = name != "export_pdf" or args.get("separate", False)
+        split = separate and len(numbers) > 1
+        base = self.file(args["output"], (suffix,), True)
+        targets = [self.file(f"{base.stem}-{n}{suffix}", (suffix,), True)
+                   for n in numbers] if split else [base]
+        if "serpentine" in args:
+            doc.set_export_options(serpentine=args["serpentine"])
+        for n in numbers:
+            doc._check_page(n)
+            if name == "export_pdf":
+                doc._ensure_layout(n)
+                if any(b.text.strip() and b.layout_state != "valid" for b in doc.fills(n)):
+                    raise PaperInkError(f"请先校验第 {n} 页排版")
+            elif not report(doc, n)["valid"]:
+                raise PaperInkError(f"请先用 validate_layout 校验并修正第 {n} 页排版")
+            if machine and not origin(doc, n):
+                raise PaperInkError(f"请先选择第 {n} 页书写原点")
+        # Finish validation and any local confirmations before creating the first file.
+        if name == "export_pdf":
+            payloads = list(composite_pdf_files(doc, numbers, merge=not separate).values())
+        elif machine:
+            payloads = [reviewed_code(doc, n) for n in numbers]
+        else:
+            payloads = [ink_pdf_bytes(doc, n) for n in numbers]
+        for target, data in zip(targets, payloads, strict=True):
+            with target.open("xb") as stream:
+                stream.write(data)
+        if not split:
+            return dict(output=base.name)
+        return dict(pages=numbers, outputs=[path.name for path in targets])
+
     def load(self, args):
         if self.catalog is None:
             self.catalog = GlyphCatalog(preferred_font_asset())
@@ -552,8 +626,12 @@ class Workspace:
             if key not in catalog.fonts:
                 raise PaperInkError("字体不可用，请用 list_fonts 查看字体键")
             if name == "check_glyphs":
-                chars = set(args["text"]) - set(" \t\r\n")
-                return dict(font_key=key, missing=sorted(c for c in chars if not catalog.resolve(key, c, None)))
+                item = FillItem("check", 1, 0, 0, 100, 100, text=args["text"], font_key=key)
+                matches = resolve_fonts(catalog, item, args, True)
+                missing = set(item.font_requests().get(key, ()))
+                for face in [key, *item.fallback_fonts]:
+                    missing -= catalog.matching_chars(face, missing)
+                return dict(font_key=key, missing=sorted(missing), **matches)
             info, data = font_preview(catalog, key, args.get("text", ""))
             if "output" not in args:
                 return {**info, "png": data}
@@ -578,7 +656,7 @@ class Workspace:
         if name == "list_drawings":
             return dict(page=page, drawings=[drawing_info(b) for b in doc.drawings.get(page, [])])
         if name in ("list_blocks", "open_project"):
-            fields = ("id text locked simulation " + RECT + " " + STYLE + " variation_enabled runs paragraphs").split()
+            fields = ("id text locked simulation fallback_fonts " + RECT + " " + STYLE + " variation_enabled runs paragraphs").split()
             return dict(page=page, page_count=doc.page_count, size_mm=doc.page_sizes_mm[page-1],
                         **({"drawings": [drawing_info(b) for b in doc.drawings.get(page, [])]} if name == "open_project" else {}),
                         origin=origin(doc, page), blocks=[{k: v for k,v in b.to_dict().items()
@@ -588,20 +666,18 @@ class Workspace:
         result = {}
         if name in ("render_page", "render_preview"):
             view = args.get("view", "overlay") if name == "render_preview" else None
+            if "serpentine" in args:
+                if view != "route":
+                    raise PaperInkError("仅书写路径预览支持临时弓形切换")
+                doc.set_export_options(serpentine=args["serpentine"])
             result, data = render(doc, page, args.get("dpi", 110), view)
             if name == "render_preview":
                 result.update(report(doc, page))
             if "output" not in args:
                 return {**result, "png": data}
             path = self.file(args["output"], (".png",), True)
-        elif name in ("export_ink_pdf", "export_gcode"):
-            code = name == "export_gcode"
-            if "serpentine" in args:
-                doc.set_export_options(serpentine=args["serpentine"])
-            path = self.file(args["output"], (".gcode",) if code else (".pdf",), True)
-            if not report(doc, page)["valid"]:
-                raise PaperInkError("请先用 validate_layout 校验并修正本页排版")
-            data = reviewed_code(doc, page) if code else ink_pdf_bytes(doc, page)
+        elif name in ("export_pdf", "export_ink_pdf", "export_gcode"):
+            return self.export_pages(doc, name, args, page)
         else:
             path = self.file(args["output"], (".plx",), True)
             if name == "create_blank":
@@ -646,7 +722,7 @@ class Workspace:
                 if name == "delete_block":
                     doc.remove_fill(block.id)
                 else:
-                    edit_block(doc, block, args)
+                    result.update(edit_block(doc, block, args, new=name == "add_block"))
                 result["block_id"] = block.id
             result.update(report(doc, page))
             project = doc.to_project(page)

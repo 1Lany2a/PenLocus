@@ -34,7 +34,7 @@
 
 同一组选区可用 move_drawings 移动、copy_drawings 复制、set_drawings_locked 锁定或 delete_drawings 删除。import_gcode 传 project、output、gcode_file 和可选页码。处理后用 render_preview 查看文字和绘迹的相对位置。
 
-## 1.2.0 工具
+## 纸张与排版
 
 - create_blank 传 output 会同时创建同名 PDF。set_paper_size 另传 project 和 page。两者可传 preset（如 A4、B5、B5-JIS），或一起传 width_mm 和 height_mm。横向用 landscape=true。
 - import_font 只传 font_file。它会在用户的域笔字体库中保存副本，原文件保持不变。render_font 传 font_key，可选 text（最多 16 字）、project、output。省略 output 直接查看 PNG。
@@ -47,3 +47,15 @@
 ```json
 {"project":"adjusted.plx","block_ids":["fill-001","fill-002"],"locked":true,"output":"locked.plx"}
 ```
+
+## MCP 参数示例
+
+下列每行对应一次 tools/call 的 params。用 list_fonts 返回的键指定字体。
+
+```jsonl
+{"name":"check_glyphs","arguments":{"text":"中文 Hello，123！","auto_fallback":true,"fallback_limit":3}}
+{"name":"render_preview","arguments":{"project":"filled.plx","page":1,"view":"route","serpentine":true,"output":"path.png"}}
+{"name":"export_pdf","arguments":{"project":"filled.plx","pages":[3,1],"separate":false,"output":"pages.pdf"}}
+```
+
+检查 missing 和 skipped_fonts。新增书写区默认自动补充，更新时按需显式传 auto_fallback。用 fallback_fonts 数组控制优先顺序，传空数组并关闭自动补充可清空。vertical_shift 与 variant_rate 均为 0–100。

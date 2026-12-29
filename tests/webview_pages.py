@@ -8,6 +8,7 @@ import json
 import pymupdf
 import webview
 
+from tests.test_desktop import add_test_fonts
 from paperink import core
 from paperink.desktop import Session, page_html
 
@@ -19,6 +20,7 @@ def exercise(folder):
         pdf.save(folder / "sample.pdf")
     with patch.object(core, "FONTS_DEFAULT", folder / "demo.json"):
         session = Session(core.GlyphCatalog(), lambda ext, name=None: folder / ("sample." + ext))
+    add_test_fonts(session.catalog)
     def saved_file():
         return json.loads((folder / "sample.plx").read_text(encoding="utf8"))
 
@@ -69,7 +71,7 @@ def exercise(folder):
             js("simulationSettings(textDefaults);true")
             wait_for("!!$('verticalShift')")
             assert js("""$('verticalShift').value==='50' && (() => {
-                const tracks=[...document.querySelectorAll('.parameterRow input[type=range]')];
+                const tracks=[...document.querySelectorAll('.simulationDialog .parameterRow input[type=range]')];
                 return tracks.length===9 && tracks.every(t=>t.offsetWidth===tracks[0].offsetWidth &&
                     t.offsetLeft===tracks[0].offsetLeft && t.offsetWidth>60)
             })()""")
@@ -202,6 +204,71 @@ def exercise(folder):
                 window.clickText=id=>clickAt(12,12,sheet.querySelector('.hit[data-id="'+id+'"]'));
                 true""")
             wait_for("$('title').textContent==='Edit text' && !!$('font') && !$('text') && !visibleCards().length")
+            assert js("$('variantRate').closest('.variantControl').hidden")
+            js("""window.typeSample=value=>{
+                inline.value=value;inline.dispatchEvent(new Event('input'))
+            };format({font:3});add(make('',10,10,60,20));format({font:0});typeSample('一AA！1');true""")
+            wait_for("!!$('fallback2') && !$('variantRate').closest('.variantControl').hidden")
+            wait_for("$('canvasWarning').textContent==='Fallback font limit reached'")
+            assert js("!layout(selectedItem()).overflow")
+            assert js("describeControl($('font'))[0].startsWith('Primary font')")
+            assert js("describeControl($('fallback0'))[0]==='Fallback font · latin'")
+            assert js("describeControl(document.querySelector('.variantControl'))[1].includes('alternate shapes')")
+            js("$('fallback0').dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));true")
+            wait_for("$('actionTip')?.matches(':popover-open') && $('actionTip').textContent.includes('Fill missing glyphs')")
+            js("""$('variantRate').value=100;$('variantRate').dispatchEvent(new Event('input'));
+                 settings.autoFallback=false;refreshFontLayouts();true""")
+            wait_for("$('fallback0')?.value==='-1' && !$('fallback1') && selectedItem().simulation.variant_rate===100")
+            wait_for("$('canvasWarning').textContent.includes('Automatic fallback is off')")
+            js("settings.autoFallback=true;settings.fallbackLimit=1;refreshFontLayouts();true")
+            wait_for("$('fallback0')?.value==='1' && !$('fallback1')")
+            wait_for("$('canvasWarning').textContent.includes('Fallback font limit reached') && layout(selectedItem()).overflow")
+            js("settings.fallbackLimit=3;refreshFontLayouts();true")
+            wait_for("!!$('fallback2')")
+            wait_for("$('fallback2').offsetTop>$('fallback1').offsetTop")
+            assert js("$('fallback1').offsetTop===$('font').offsetTop")
+            js("$('font').parentElement.getAnimations({subtree:true}).forEach(a=>a.finish());true")
+            assert js("$('font').offsetWidth < $('font').parentElement.offsetWidth*.35")
+            js("$('fallback0').click();true")
+            wait_for("$('fallback0Options')?.matches(':popover-open')")
+            assert js("$('fallback0Options').lastElementChild.textContent==='Auto'")
+            js("[...$('fallback0Options').children].find(el=>el.textContent==='other').click();true")
+            wait_for("$('fallback0').value==='3' && $('variantRate').closest('.variantControl').hidden")
+            assert js("selectedItem().font===0 && selectedItem().fallbacks[0]===3")
+            js("""window.previousBox=selected;select(null);add(make('',10,80,60,20));true""")
+            assert js("selectedItem().font===0 && !selectedItem().fallbacks?.length && $('font').value==='0'")
+            js("select(previousBox);beginEdit(selectedItem(),0);typeSample('一雪');true")
+            wait_for("!$('fallback0') && $('canvasWarning').textContent.includes('No fallback font available')")
+            assert js("$('canvasWarning').textContent.includes('雪')")
+            js("typeSample('一');true")
+            wait_for("!!currentInk(selectedItem()) && !layout(selectedItem()).overflow")
+            assert js("!$('canvasWarning').classList.contains('visible')")
+            # Hidden WebView2 windows may suspend their animation clock.
+            js("$('font').parentElement.getAnimations({subtree:true}).forEach(a=>a.finish());true")
+            wait_for("$('font').offsetWidth===$('font').parentElement.offsetWidth")
+            js("""window.shortBlock=selected;select(null);add(make('',10,45,60,20));
+                typeSample('一A！1');select(shortBlock,[selected],shortBlock,true);true""")
+            wait_for("!!$('fallback2') && group().length===2")
+            js("$('fallback0').click();true")
+            wait_for("$('fallback0Options')?.matches(':popover-open')")
+            js("[...$('fallback0Options').children].find(el=>el.textContent==='other').click();true")
+            wait_for("group().every(b=>b.fallbacks[0]===3)")
+            js("""select(group().find(b=>b.text==='一A！1').id);
+                batch({fallbacks:[]});window.pendingLayout=!currentInk(selectedItem());toggleLock();true""")
+            assert js("pendingLayout")
+            wait_for("!busy && selectedItem().locked && selectedItem().fallbacks.join(',')==='1,2,4'")
+            js("travel(true);true")
+            assert js("!selectedItem().locked && !selectedItem().fallbacks.length")
+            js("travel(false);settings.fallbackLimit=1;refreshFontLayouts();true")
+            wait_for("currentInk(selectedItem())?.fallbacks.length===3 && !!$('fallback2')")
+            assert js("selectedItem().locked && !layout(selectedItem()).overflow")
+            js("""toggleLock();settings.fallbackLimit=3;batch({fallbacks:[]});$('save').click();true""")
+            wait_for("!busy && saved===serialize() && selectedItem().fallbacks.length===3")
+            js("settings.fallbackLimit=1;refreshFontLayouts();true")
+            wait_for("currentInk(selectedItem())?.fallbacks.length===3 && !layout(selectedItem()).overflow")
+            js("""settings.fallbackLimit=3;select(shortBlock,[selected],shortBlock,true);
+                remove();select(null);true""")
+            wait_for("!visibleCards().length")
             js("""$('sizeUp').click();$('align1').click();
                 add(make('',10,10,60,20));inline.value='一';inline.dispatchEvent(new Event('input'));
                 window.firstBox=selected;true""")
@@ -250,13 +317,34 @@ def exercise(folder):
             wait_for("!busy && selectedItem().hatch_angle===50")
             js("select(null);$('settingsBtn').click();true")
             wait_for("!!$('uiLanguage')")
-            assert js("document.querySelectorAll('.settingsDialog .settingSection').length") == 3
-            js("$('uiLanguage').click();$('uiLanguage').click();$('uiLanguage').click();true")
+            assert js("document.querySelectorAll('.settingsDialog .settingSection').length") == 4
+            js("""window.autoSwitch=document.querySelector('.settingsDialog input[aria-label="Automatic fallback"]');
+                autoSwitch.click();true""")
+            wait_for("document.querySelector('.settingsDialog .dialogWarning.visible')?.textContent.includes('Automatic fallback is off')")
+            assert js("describeControl(autoSwitch.closest('.switch'))[1].includes('manual selection')")
+            assert js("describeControl($('fallbackLimit'))[1].includes('excluding the primary font')")
+            js("autoSwitch.click();$('fallbackLimit').click();true")
+            wait_for("$('fallbackLimitOptions')?.matches(':popover-open')")
+            js("$('fallbackLimitOptions').children[4].click();$('uiLanguage').click();$('uiLanguage').click();$('uiLanguage').click();true")
             wait_for("$('uiLanguageOptions')?.matches(':popover-open') && !$('uiLanguageOptions').inert")
             js("""const field=$('uiLanguage');
                 $('uiLanguageOptions').children[0].click();
                 [...field.closest('dialog').querySelectorAll('button')].at(-1).click();true""")
             wait_for("$('files').textContent.trim()==='文件'")
+            assert js("localeUI.translate('暂无可用的补充字体')==='No fallback font available'")
+            js("$('settingsBtn').click();true")
+            js("""window.limitZh=document.querySelector('.settingsDialog[open] #fallbackLimit');true""")
+            assert js("describeControl(limitZh)[1].includes('不含主字体')")
+            js("""const sw=document.querySelector('.settingsDialog[open] input[aria-label="自动补充缺字"]');
+                sw.click();true""")
+            wait_for("document.querySelector('.settingsDialog[open] .dialogWarning.visible')?.textContent.includes('已关闭自动补充')")
+            js("limitZh.dispatchEvent(new PointerEvent('pointerover',{bubbles:true}));true")
+            wait_for("$('actionTip')?.matches(':popover-open') && $('actionTip').textContent.includes('不含主字体')")
+            # A hidden WebView can defer the native close event until its next animation frame.
+            js("""const panel=limitZh.closest('dialog');panel.close();
+                if(panel.contains($('actionTip')))panel.dispatchEvent(new Event('close'));true""")
+            wait_for("$('actionTip')?.parentElement===root && $('actionTip').hidden")
+            assert prefs["fallbackLimit"] == 5
             assert prefs["language"] == "zh-CN"
             js("startAnchor();setOrigin(12,20);$('originStep').click();true")
             wait_for("!!$('originStepOptions')?.querySelector('[aria-selected=true]')")
@@ -268,10 +356,17 @@ def exercise(folder):
                 switchPreview();for(let i=0;i<12;i++)setPreviewLayer(!inkOnly);true""")
             wait_for("$('preview').textContent.trim()==='编辑' && $('save').getBoundingClientRect().left===saveLeft")
             assert js("$('modes').getBoundingClientRect().right <= $('originBtn').getBoundingClientRect().left")
+            assert js("$('routeSnake').hidden")
             js("$('modes').lastChild.click();true")
             wait_for("!routeLayer.hidden && [...routeLayer.querySelectorAll('path')].every(p=>p.getTotalLength()>0)")
+            assert js("!$('routeSnake').hidden && $('paperBtn').nextElementSibling===$('routeSnake')")
+            js("""window.initialSnake=routeSerpentine();window.originalOptions=JSON.stringify(options);
+                $('routeSnake').click();true""")
+            wait_for("!routeLayer.hidden && routeSerpentine()!==initialSnake")
+            assert js("$('routeSnake').getAttribute('aria-pressed')===String(!initialSnake)")
+            assert js("JSON.stringify(options)===originalOptions")
             js("$('modes').firstChild.click();true")
-            wait_for("routeLayer.hidden && !inkOnly")
+            wait_for("routeLayer.hidden && !inkOnly && $('routeSnake').hidden")
         except Exception as exc:
             errors.append(exc)
         finally:

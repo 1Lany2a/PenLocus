@@ -15,7 +15,134 @@ from paperink.desktop import Session, UI, page_html
 from paperink.replay import replay_grbl
 
 
+def add_test_fonts(catalog):
+    for key, chars in (("latin", "A一"), ("punct", "！"), ("other", "A"), ("digits", "1")):
+        variants = {}
+        for char in chars:
+            count = 2 if key == "latin" and char == "A" else 1
+            variants[char] = [dict(id=f"{key}-{char}-{i}", advance_mm=4+i,
+                                   strokes=[[[1, 1+i], [3, 4]]]) for i in range(count)]
+        catalog.fonts[key] = catalog._load_font(key, dict(name=key, variants=variants))
+
+
 class DesktopTests(TestCase):
+    def test_font_fallback_order_limit_and_persistence(self):
+        add_test_fonts(self.catalog)
+        self.state = dict(self.session.execute("blank", {}), page=1)
+        self.block.update(text="一A！1", simulation={"variant_rate": 100})
+        self.state["pages"][0].append(self.block)
+        self.state["anchors"][0] = {"x": 10, "y": 12}
+        result = self.layout()
+        self.assertEqual(result["fallbacks"], [1, 2, 4])
+        self.assertTrue(result["multi"])
+        self.assertFalse(result["missing"])
+        self.state["fontPolicy"] = dict(auto=False, limit=3)
+        self.assertEqual(self.layout()["fallbacks"], [])
+        self.assertEqual(set(self.layout()["missing"]), set("A！1"))
+        self.block["fallbacks"] = [3, 2, 4]
+        self.assertEqual(self.layout()["fallbacks"], [3, 2, 4])
+        self.assertFalse(self.layout()["multi"])
+        self.state["fontPolicy"].update(auto=True, limit=1)
+        self.assertEqual(self.layout()["fallbacks"], [3, 2, 4])
+        self.block["fallbacks"] = [3]
+        self.assertEqual(set(self.layout()["missing"]), set("！1"))
+        with self.assertRaises(core.PaperInkError):
+            self.call("review")
+        self.state["fontPolicy"]["limit"] = 3
+        self.block.update(text="一AA！1", runs={"1": {"font": 1}})
+        doc = self.session.snapshot(self.state)
+        layout = doc._layout(doc.fills(1)[0])
+        self.assertEqual([g["font_key"] for g in layout["placements"]],
+                         ["line-demo", "latin", "other", "punct", "digits"])
+        self.call("review")
+        self.call("gcode")
+        self.call("save")
+        reopened = self.call("open")["pages"][0][0]
+        self.assertEqual(reopened["fallbacks"], [3, 2, 4])
+        self.assertEqual(reopened["simulation"]["variant_rate"], 100)
+        self.assertEqual(self.session.execute("layout", dict(self.state, version=self.session.version,
+                                                             blocks=[reopened]))[0]["missing"], [])
+
+    def test_saved_fallbacks_survive_lower_limit(self):
+        add_test_fonts(self.catalog)
+        for char in "BC":
+            self.catalog.fonts[char] = self.catalog._load_font(char, dict(name=char, variants={
+                char: [dict(id=char, advance_mm=4, strokes=[[[1, 1], [2, 3]]])]}))
+        self.state = dict(self.session.execute("blank", {}), page=1, fontPolicy=dict(auto=True, limit=5))
+        self.block.update(text="一A！1BC", locked=True)
+        self.state["pages"][0].append(self.block)
+        self.state["anchors"][0] = {"x": 10, "y": 12}
+        before = self.layout()
+        self.assertEqual(before["fallbacks"], [1, 2, 4, 5, 6])
+        self.state["returnFallbacks"] = True
+        self.assertEqual(self.call("save")["fallbacks"][1], before["fallbacks"])
+        self.session = Session(self.catalog, lambda *args: self.root / "output.plx")
+        self.state = dict(self.call("open"), page=1, numbers=[1])
+        self.block = self.state["pages"][0][0]
+        self.assertTrue(self.block["locked"])
+        for auto in (True, False):
+            self.state["fontPolicy"] = dict(auto=auto, limit=3)
+            self.assertEqual(self.layout(), before)
+            self.assertEqual(self.call("batchReview")[0]["page"], 1)
+        self.block.update(locked=False, fallbacks=[1, 2])
+        self.state["fontPolicy"]["auto"] = True
+        self.assertEqual(self.layout()["fallbacks"], [1, 2, 4])
+        self.assertEqual(set(self.layout()["missing"]), {"B", "C"})
+
+    def test_unavailable_collection_candidate(self):
+        import gzip
+        members = []
+        for i, char in enumerate("一AZ"):
+            key = f"cx_font_id_{i}"
+            face = dict(key=key, name=key, variants={
+                char: [dict(id=char, advance_mm=4, strokes=[[[1, 1], [2, 3]]])]})
+            data = gzip.compress(json.dumps(dict(schema=core.FONT_MEMBER_SCHEMA, font=face)).encode())
+            path = self.root / f"{i}.gz"
+            if i != 2:
+                path.write_bytes(data)
+            members.append(dict(key=key, name=key, declared_count=1, file=path.name,
+                                file_bytes=len(data), file_sha256=core.digest_bytes(data)))
+        manifest = self.root / "collection.json"
+        manifest.write_text(json.dumps(dict(schema=core.FONT_COLLECTION_SCHEMA, fonts=members)))
+        self.session = Session(core.GlyphCatalog(manifest), None)
+        self.state = dict(self.session.execute("blank", {}), page=1, fontPolicy=dict(auto=False, limit=1))
+        self.block.update(text="一A", fallbacks=[1])
+        self.state["pages"][0].append(self.block)
+        self.assertFalse(self.layout()["missing"])
+        self.assertEqual(self.layout()["menus"], [[1]])
+        self.assertEqual(self.layout()["skippedFonts"], [2])
+        self.session.snapshot(self.state)
+        self.state["fontPolicy"]["auto"] = True
+        self.block["fallbacks"] = []
+        self.assertEqual(self.layout()["fallbacks"], [1])
+        self.block["fallbacks"] = [2]
+        with self.assertRaisesRegex(core.PaperInkError, "字库文件缺失"):
+            self.layout()
+        self.block.update(font=2, fallbacks=[])
+        with self.assertRaisesRegex(core.PaperInkError, "字库文件缺失"):
+            self.layout()
+
+    def test_glyph_variant_frequency(self):
+        add_test_fonts(self.catalog)
+        self.state = dict(self.session.execute("blank", {}), page=1)
+        self.state["pages"][0].append(self.block)
+        self.block.update(text="AAAA", simulation={"variant_rate": 100})
+        def glyphs():
+            doc = self.session.snapshot(self.state)
+            return [g["glyph_id"] for g in doc._layout(doc.fills(1)[0])["placements"]]
+        ids = glyphs()
+        self.assertEqual(ids, glyphs())
+        self.assertEqual(ids[:2], ids[2:])
+        self.assertNotEqual(ids[0], ids[1])
+        self.block["simulation"]["variant_rate"] = 0
+        self.assertEqual(glyphs(), [ids[0]]*4)
+        self.block["simulation"]["variant_rate"] = 101
+        with self.assertRaises(core.PaperInkError):
+            self.layout()
+        self.block.update(simulation={}, text="一")
+        self.assertEqual(self.layout()["fallbacks"], [])
+        self.assertFalse(self.layout()["multi"])
+
     def test_composite_visual_alignment(self):
         path = self.root / "source.pdf"
         with pymupdf.open() as pdf:
@@ -200,6 +327,11 @@ class DesktopTests(TestCase):
         self.assertEqual(len(names), 2)
         self.assertIn("轮廓", names[-1])
         self.assertEqual(before, self.layout())
+        self.block.update(text="一A，春")
+        fallback = self.layout()
+        self.assertEqual(fallback["fallbacks"], [1])
+        self.assertFalse(fallback["missing"])
+        self.assertFalse(fallback["multi"])
         sample = self.session.execute("fontSample", dict(self.state, font=1, text="春风"))
         self.assertTrue(sample["path"])
         self.assertFalse(sample["missing"])

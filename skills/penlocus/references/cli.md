@@ -15,7 +15,7 @@ $cli = Join-Path $PWD 'penlocus-cli.exe'
 
 按顺序检查 UTF-8 JSON 的 ok 和 result，命令失败后先处理错误。用 `--help` 查看参数。工具名和参数的下划线换成连字符，必填的输入文件直接写在子命令后，check-glyphs 和 list-fonts 的工程用 --project 指定。用 --no-random-handwriting 关闭随机手写。CLI 渲染时必须给出新的 PNG 文件名。
 
-## 1.2.0 新增命令
+## 纸张与排版
 
 例中使用空白 B5，已有表格时继续使用它的 PDF。字体文件需已获准导入并放在工作目录中。只需预览已有字体时，先运行 list-fonts，使用返回的 key 即可。
 
@@ -63,3 +63,17 @@ if (-not $copy.ok) { throw $copy.error }
 ```
 
 导入用户指定的指令文件时用 `import-gcode blank.plx --gcode-file sketch.gcode --output imported.plx`。指定文件零点时同时传 `--origin-x-mm` 和 `--origin-y-mm`。
+
+## 多页导出与路径预览
+
+以下示例使用已排版的三页工程。先核对每一页的排版和缺字，输出文件名须未占用。
+
+```powershell
+& $cli --workspace $job check-glyphs --text '中文 Hello，123！' --fallback-limit 3
+& $cli --workspace $job render-preview filled.plx --page 1 --view route --serpentine --output route.png
+& $cli --workspace $job export-pdf filled.plx --pages 1 3 --output combined.pdf
+& $cli --workspace $job export-pdf filled.plx --pages 1 3 --separate --output sheets.pdf
+& $cli --workspace $job export-ink-pdf filled.plx --pages 1 3 --output strokes.pdf
+```
+
+`--page` 和 `--pages` 二选一，页码从 1 开始。合并按页码升序，分别保存得到 sheets-1.pdf、sheets-3.pdf。G-code 多页导出前逐页校准并让用户确认。

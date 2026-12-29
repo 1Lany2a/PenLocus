@@ -129,6 +129,58 @@ def project_catalog(catalog, recorded, library=None):
     return fallback
 
 
+def plan_fallbacks(catalog, item, priority, auto, limit, *, with_menus=False):
+    """Use the same font order and coverage rules for desktop, CLI and MCP."""
+    keys = list(catalog.fonts)
+    item.fallback_fonts = []
+    missing = set()
+    for key, chars in item.font_requests().items():
+        missing.update(chars - catalog.matching_chars(key, chars))
+    menus, skipped = [], []
+    if not missing:
+        return menus, skipped
+
+    # Project choices are part of the layout. The preference only limits new matches.
+    coverage = {}
+    remaining = missing.copy()
+    for key in priority:
+        if not remaining:
+            break
+        coverage[key] = catalog.matching_chars(key, missing)
+        if remaining.intersection(coverage[key]):
+            item.fallback_fonts.append(key)
+            remaining.difference_update(coverage[key])
+    if not with_menus and (not remaining or not auto or len(item.fallback_fonts) >= limit):
+        return menus, skipped
+
+    # Only optional candidates may fail. Primary, run and requested faces above are strict.
+    for i, key in enumerate(keys):
+        if key in coverage:
+            continue
+        try:
+            coverage[key] = catalog.matching_chars(key, missing)
+        except PaperInkError:
+            if key not in catalog._members:
+                raise
+            skipped.append(i)
+    slot = 0
+    while missing and (slot < len(item.fallback_fonts) or slot < limit):
+        available = [i for i, key in enumerate(keys)
+                     if key in coverage and not coverage[key].isdisjoint(missing)]
+        if not available:
+            break
+        if with_menus:
+            menus.append(available)
+        if slot == len(item.fallback_fonts):
+            if not auto:
+                break
+            best = max(available, key=lambda i: len(coverage[keys[i]] & missing))
+            item.fallback_fonts.append(keys[best])
+        missing.difference_update(coverage[item.fallback_fonts[slot]])
+        slot += 1
+    return menus, skipped
+
+
 class Session:
     """All PDF and glyph operations run in one worker. Never trust browser paths or strokes."""
 
@@ -159,6 +211,7 @@ class Session:
                     w=item.width_mm, h=item.height_mm, size=item.font_size_mm, gap=item.letter_spacing_mm,
                     line=item.line_height_mm, align=REVERSE[item.align], font=keys.index(item.font_key),
                     random=item.variation_enabled, power=round(sum(strengths) / len(strengths), 2),
+                    fallbacks=[keys.index(k) for k in item.fallback_fonts],
                     strengths=strengths, seed=item.variation_seed, simulation=copy.deepcopy(item.simulation),
                     runs=translate(item.runs, "font", keys.index),
                     paras=translate(item.paragraphs, "align", REVERSE.__getitem__))
@@ -200,6 +253,7 @@ class Session:
             else:
                 origins.append(dict(zip(("x", "y"), cal.origin_page_mm)) if cal and cal.is_valid else None)
         self.doc, self.keys, self.fonts = doc, keys, fonts
+        self.multiform = {}
         self.blank = action == "blank"
         self.version += 1
         self.review = None
@@ -207,6 +261,25 @@ class Session:
                     name="空白底稿" if action == "blank" else doc.pdf_path.name, blank=action == "blank",
                     fontErrors=self.library.skipped if self.library else 0,
                     fonts=list(self.fonts.values()), options=doc.export_job_options(), nextId=doc.next_id)
+
+    def multiple_shapes(self, key):
+        if key not in self.multiform:
+            face = self.doc.catalog.fonts[key]
+            self.multiform[key] = not face.get("outline") and any(
+                len(entries) > 1 for entries in face["variants"].values())
+        return self.multiform[key]
+
+    def font_plan(self, item, block, policy, *, with_menus=False):
+        if not isinstance(policy, dict):
+            raise PaperInkError("补充字体列表无效")
+        auto, limit = policy.get("auto", True), policy.get("limit", 3)
+        preferred = block.get("fallbacks", [])
+        if (type(auto) is not bool or type(limit) is not int or not 1 <= limit <= 8
+                or not isinstance(preferred, list) or len(preferred) > 8):
+            raise PaperInkError("补充字体列表无效")
+        priority = [self.font(i) for i in preferred]
+        catalog = self.doc.catalog
+        return plan_fallbacks(catalog, item, priority, auto, limit, with_menus=with_menus)
 
     def item(self, p, b, size=None):
         text = b["text"]
@@ -253,6 +326,7 @@ class Session:
                     drawings.append(block)
                     continue
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
+                self.font_plan(item, block, state.get("fontPolicy", {}))
                 if item.id in seen:
                     raise PaperInkError("书写区编号重复")
                 seen.add(item.id)
@@ -372,6 +446,8 @@ class Session:
         if op == "importGcode":
             path = self.pick("gcode")
             return read_strokes(path) if path else None
+        if op == "fontVariants":
+            return self.multiple_shapes(self.font(state["font"]))
         if op == "fontSample":
             key = self.font(state["font"])
             text = state.get("text", "")
@@ -404,9 +480,13 @@ class Session:
             result = []
             for block in state["blocks"]:
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
+                menus, skipped = self.font_plan(item, block, state.get("fontPolicy", {}), with_menus=True)
                 lines = []
                 data = doc._layout(item, lines=lines)
-                result.append(dict(lines=lines, **ink_data(data)))
+                active = {item.font_key, *(g["font_key"] for g in data["placements"])}
+                result.append(dict(lines=lines, fallbacks=[self.keys.index(k) for k in item.fallback_fonts],
+                                   menus=menus, skippedFonts=skipped, multi=any(self.multiple_shapes(k) for k in active),
+                                   **ink_data(data)))
             return result
         if op in ("batchReview", "batchGcode", "mergedPdf", "inkPages", "fullPages"):
             return self.export_pages(op, state)
@@ -416,7 +496,13 @@ class Session:
             strokes = doc._pen_down_paths(p, serpentine=state["options"].get("serpentine", False))
             return [stroke["points_mm"] for stroke in strokes]
         if op == "save":
-            return self.save(doc, p)
+            name = self.save(doc, p)
+            if not name or not state.get("returnFallbacks"):
+                return name
+            # Persist the same effective choices in the live editor as in the saved file.
+            chains = {int(item.id[5:]): [self.keys.index(k) for k in item.fallback_fonts]
+                      for page in range(1, doc.page_count + 1) for item in doc.fills(page)}
+            return dict(name=name, fallbacks=chains)
         if op == "pdf":
             target = self.pick("pdf", f"PenLocus-{p}.pdf")
             if target:

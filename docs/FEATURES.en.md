@@ -33,6 +33,9 @@ Use thumbnails or the page field to navigate. Zoom at the pointer with the wheel
 
 Search the library by name. Type up to 16 characters below the list to compare paths and spot missing glyphs. Import individual stroke fonts (`.json`, `.json.gz`), a supported `graphics.txt`, TTF or OTF. Imported fonts stay on this computer. Outline fonts can produce hollow letters. Choose stroke fonts for single-line writing. Switching languages does not add glyphs. See [font notes](../FONTS.md).
 
+In **Settings → Font fallback**, automatic fallback starts on with a limit of three additional fonts (1–8). PenLocus tries the selected font first and then checks fallback fonts from left to right. It favors fonts covering more missing characters. Saving or locking a box keeps the matched fonts. Lowering the limit or disabling automatic matching preserves saved and manually chosen fonts. Unavailable candidates are skipped with a notice. Errors in required fonts still block layout. Each dropdown can be changed separately, even in manual mode. With multiple boxes selected, the longest chain is the template for changes. Each row holds up to three selectors. Red alerts indicate that the limit was reached, no suitable font was found or automatic fallback was turned off. When moving a project, only custom fonts need to be imported again.
+
+- **Alternate glyph rate** appears for fonts with multiple forms. At 0% the first form is used throughout. At 100% each repetition switches to a different form within the box. New boxes start at 50%. Older projects retain the first form unless configured otherwise.
 - **Stroke variation** controls overall strength, character height, width, slant, stroke offset and curvature.
 - **Corrections** are off by default. The plotter occasionally crosses out one or two characters and rewrites them. Adjust intensity, frequency, pair probability, strike height and rewrite gap. Leave room for the rewrite. Both the strike and replacement appear in PDF and G-code.
 
@@ -82,7 +85,7 @@ Text comes first, followed by drawings in creation order. Alternating rows rever
 
 **Ink-only PDF** exports text and drawings separately for each selected page at its original size without the background, grid, selection frames or origin. It requires no calibration.
 
-**Export PDF** includes the background and ink in individual files or one PDF in page order. **Export G-code** prompts only for unconfirmed origins and saves one verified file per page.
+**Export PDF** flattens visible forms and annotations. It includes the background and ink in individual files or one PDF in page order. **Export G-code** prompts only for unconfirmed origins and saves one verified file per page.
 
 1. Print at actual size. Align and secure the sheet. Pick a landmark visible on both the PDF and the print. Fine-tune with the magnifier, coordinates or arrow controls. One point compensates for translation only. Check rotation and print scale separately.
 2. Review the pen-down Z distance (0.01–12 mm), alternating rows, return move and dot dwell (10–5000 ms). Isolated dots require dwell. Generate and verify, inspect stroke counts, end position, feed and replay results, then save the selected pages.

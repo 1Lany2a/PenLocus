@@ -125,7 +125,7 @@ def main(mcp=False):
                 if key == "points_mm":
                     options["type"] = json.loads
                 elif rule["type"] == "array":
-                    options["nargs"] = "+"
+                    options["nargs"] = "*" if key == "fallback_fonts" else "+"
                     if rule["items"]["type"] == "integer":
                         options["type"] = int
                 elif rule["type"] == "boolean":

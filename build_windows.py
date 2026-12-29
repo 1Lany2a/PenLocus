@@ -74,7 +74,8 @@ def main():
     subprocess.run([sys.executable, "-m", "PyInstaller", "--distpath", target / "dist",
                     "--workpath", target / "work", "PenLocus.spec"], check=True)
     app = target / "dist/PenLocus"
-    for name in ("WebView2-LICENSE.txt", "WebView2-NOTICE.txt", "LICENSE", "NOTICE", "README.md", "ARPHICPL.TXT", "FONTS.md", "THIRD_PARTY.md", "docs/GUIDE.md", "docs/AUTOMATION.md"):
+    for name in ("WebView2-LICENSE.txt", "WebView2-NOTICE.txt", "LICENSE", "NOTICE", "README.md", "ARPHICPL.TXT", "FONTS.md", "THIRD_PARTY.md", "README.en.md", "docs/GUIDE.md", "docs/AUTOMATION.md",
+                 "docs/FEATURES.md", "docs/FEATURES.en.md", "docs/RELEASE.md", "docs/INSTALL.md", "requirements.txt"):
         (app / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(name, app / name)
     shutil.copytree("docs/screenshots", app / "docs/screenshots")

@@ -11,3 +11,5 @@
 修改纸张尺寸会清除该页已存原点和建议原点。改完先重新渲染，再重新选点。空白纸可以按用户指定的可复现定位点对齐，不要凭空假设印刷交点。
 
 set_export_options 在新工程中记录 serpentine（弓形逐行往返，字内笔顺不变）、pen_down_mm（绝对 Z）、return_to_start 和 dot_dwell_ms（0 关闭）。只传用户已确定的值。export_gcode 的 serpentine 覆盖仅对本次有效。生成文件仍需用户在本机确认。
+
+多页任务请逐页检查书写原点。render_preview 的 view=route 配合 serpentine=true 可临时预览弓形路径，导出时应使用相同顺序。export_gcode 按页输出，等待用户逐页确认。

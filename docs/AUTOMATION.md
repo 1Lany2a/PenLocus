@@ -1,6 +1,6 @@
 # 让 AI 使用域笔PenLocus
 
-从 1.1.0 起，Windows 包含三个共用字库的程序。打开 `PenLocus.exe` 可以人工排版，终端脚本调用 `penlocus-cli.exe`，支持本地 stdio 的 Agent 客户端启动 `penlocus-mcp.exe`。无需开启端口。模型和识别表格的能力由客户端提供。
+PenLocus 1.2.0 的 Windows 版包含三个共用字库的程序。打开 `PenLocus.exe` 可以人工排版，终端脚本调用 `penlocus-cli.exe`，支持本地 stdio 的 Agent 客户端启动 `penlocus-mcp.exe`。无需开启端口。模型和识别表格的能力由客户端提供。
 
 ## 先试一份表格
 
@@ -12,8 +12,8 @@ $cli = Join-Path $PWD 'penlocus-cli.exe'
 & $cli --workspace $job create-project form.pdf --output draft.plx
 & $cli --workspace $job render-page draft.plx --output page.png
 & $cli --workspace $job check-glyphs --project draft.plx --text 银杏
-& $cli --workspace $job add-block draft.plx --output filled.plx --text 银杏 --x-mm 51 --y-mm 43 --width-mm 106 --height-mm 14 --font-size-mm 8
-& $cli --workspace $job set-origin filled.plx --output review.plx --x-mm 14 --y-mm 39
+& $cli --workspace $job add-block draft.plx --output filled.plx --text 银杏 --x-mm 69 --y-mm 64 --width-mm 106 --height-mm 14 --font-size-mm 8
+& $cli --workspace $job set-origin filled.plx --output review.plx --x-mm 29 --y-mm 61
 & $cli --workspace $job validate-layout review.plx
 & $cli --workspace $job render-preview review.plx --output preview.png
 ```
@@ -43,7 +43,7 @@ python skills/penlocus/scripts/detect_penlocus.py
 } } } | ConvertTo-Json -Depth 5
 ```
 
-使用 TOML 的客户端可将生成的 command 和 args 放在 `[mcp_servers.penlocus]` 下。源码模式使用虚拟环境的 Python，工作目录设为源码根目录，参数依次为 `-m`、`paperink.mcp`、`--workspace` 和底稿目录绝对路径。客户端负责启动和关闭服务，1.1.0 的工具列表有 16 项，当前源码版有 32 项。可把 [penlocus Skill](../skills/penlocus/SKILL.md) 所在目录放入客户端支持的技能目录。
+使用 TOML 的客户端可将生成的 command 和 args 放在 `[mcp_servers.penlocus]` 下。源码模式使用虚拟环境的 Python，工作目录设为源码根目录，参数依次为 `-m`、`paperink.mcp`、`--workspace` 和底稿目录绝对路径。客户端负责启动和关闭服务，1.2.0 共提供 33 项工具。可把 [penlocus Skill](../skills/penlocus/SKILL.md) 所在目录放入客户端支持的技能目录。
 
 可以用下面的请求测试连接。
 
@@ -79,7 +79,7 @@ python skills/penlocus/scripts/detect_penlocus.py
 
 ## 虚线、填充和路径检查
 
-使用包含这些参数的源码或新版工具。沿用上文的工作目录和 draft.plx，输出到新文件。
+沿用上文的工作目录和 draft.plx，输出到新文件。
 
 ```powershell
 & $cli --workspace $job add-drawing draft.plx --kind rect --points-mm '[[30,40],[80,70]]' --dashed --dash-pitch 5 --hatch --hatch-pitch 3 --hatch-angle 45 --output shape.plx
@@ -90,10 +90,38 @@ MCP 的 `add_drawing` 使用同名下划线参数。虚线周期 `dash_pitch` �
 
 `render_preview` 的 `view` 默认 `overlay` 显示底稿与笔迹，`ink` 只看笔迹，`route` 以浅色显示空移、深色显示落笔。已确认原点才画起始连线，回程还需工程开启回到起点。预览不检查机器行程。
 
-## 1.2.0 新功能
+## 纸张、字体与书写顺序
 
 - 纸张可用 preset 指定 A3、A4、A5、A6、B4、B5、B5-JIS、B6、Letter 或 Legal，也可传 6–2000 mm 的 width_mm 和 height_mm。修改尺寸会拉伸底稿，保留书写区毫米位置和字号。需要重新标定该页原点。
 - Windows 桌面、CLI 和 MCP 共用当前用户的域笔字体库。import_font 会从工作目录读取指定字体，在本机字体库中持久保存副本。只导入你信任的文件。已运行的其他进程可重启后读取。字体库和工程分开保存，换电脑要导入同一份字体文件。list_fonts 可查看字体名、键、字数和 outline 标志。TTF 与 OTF 沿轮廓走笔。
 - format_selection 的 start 和 end 按字符计数，从 0 开始，含起点不含终点。set_blocks_locked 接收 block_ids 数组和 locked 布尔值。锁定后不能改动、移动或删除书写区。
 - 手写模拟参数见[定位与排版](../skills/penlocus/references/typography.md)。涂改默认关闭，会占用额外空间。set_export_options 可保存 serpentine，export_gcode 可单次覆盖书写顺序，保留人工确认。
 - 参见 [CLI 命令示例](../skills/penlocus/references/cli.md) 和 [MCP 参数示例](../skills/penlocus/references/mcp.md)。
+
+以下 PowerShell 命令假设 `$cli` 是 penlocus-cli.exe 完整路径，`$job` 是工作目录。
+
+## 多页导出与路径预览
+
+以下示例使用已排版的三页工程。先核对每一页的排版和缺字，输出文件名须未占用。
+
+```powershell
+& $cli --workspace $job check-glyphs --text '中文 Hello，123！' --fallback-limit 3
+& $cli --workspace $job render-preview filled.plx --page 1 --view route --serpentine --output route.png
+& $cli --workspace $job export-pdf filled.plx --pages 1 3 --output combined.pdf
+& $cli --workspace $job export-pdf filled.plx --pages 1 3 --separate --output sheets.pdf
+& $cli --workspace $job export-ink-pdf filled.plx --pages 1 3 --output strokes.pdf
+```
+
+`--page` 和 `--pages` 二选一，页码从 1 开始。合并按页码升序，分别保存得到 sheets-1.pdf、sheets-3.pdf。G-code 多页导出前逐页校准并让用户确认。
+
+## MCP 参数示例
+
+下列每行对应一次 tools/call 的 params。用 list_fonts 返回的键指定字体。
+
+```jsonl
+{"name":"check_glyphs","arguments":{"text":"中文 Hello，123！","auto_fallback":true,"fallback_limit":3}}
+{"name":"render_preview","arguments":{"project":"filled.plx","page":1,"view":"route","serpentine":true,"output":"path.png"}}
+{"name":"export_pdf","arguments":{"project":"filled.plx","pages":[3,1],"separate":false,"output":"pages.pdf"}}
+```
+
+检查 missing 和 skipped_fonts。新增书写区默认自动补充，更新时按需显式传 auto_fallback。用 fallback_fonts 数组控制优先顺序，传空数组并关闭自动补充可清空。vertical_shift 与 variant_rate 均为 0–100。

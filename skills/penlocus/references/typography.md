@@ -27,3 +27,5 @@ add_block 与 update_block 使用相同的手写参数。仅传需要改动的�
 | 换一组效果 | 改 variation_seed 或 correction_seed，范围 0 至 4294967295。保留种子可复现。只想换笔迹时不改涂改种子。 |
 
 涂改会写进 PDF 和 G-code，重写还会占用行宽。检查 validate_layout 和 render_preview。锁定前确认最终版面。查看 list_blocks 时，笔迹开关为 variation_enabled，涂改记录在 simulation 内。
+
+先用 check_glyphs 检查缺字。fallback_fonts 按顺序补充主字体，fallback_limit 为 1–8。调整 vertical_shift（上下浮动）与 variant_rate（单字多形）时使用 0–100，单一字形无法产生替代形。确认排版后再锁定。
