@@ -159,6 +159,7 @@ class Session:
                     w=item.width_mm, h=item.height_mm, size=item.font_size_mm, gap=item.letter_spacing_mm,
                     line=item.line_height_mm, align=REVERSE[item.align], font=keys.index(item.font_key),
                     random=item.variation_enabled, power=round(sum(strengths) / len(strengths), 2),
+                    fallbacks=[keys.index(k) for k in item.fallback_fonts],
                     strengths=strengths, seed=item.variation_seed, simulation=copy.deepcopy(item.simulation),
                     runs=translate(item.runs, "font", keys.index),
                     paras=translate(item.paragraphs, "align", REVERSE.__getitem__))
@@ -200,6 +201,7 @@ class Session:
             else:
                 origins.append(dict(zip(("x", "y"), cal.origin_page_mm)) if cal and cal.is_valid else None)
         self.doc, self.keys, self.fonts = doc, keys, fonts
+        self.multiform = {}
         self.blank = action == "blank"
         self.version += 1
         self.review = None
@@ -207,6 +209,46 @@ class Session:
                     name="空白底稿" if action == "blank" else doc.pdf_path.name, blank=action == "blank",
                     fontErrors=self.library.skipped if self.library else 0,
                     fonts=list(self.fonts.values()), options=doc.export_job_options(), nextId=doc.next_id)
+
+    def multiple_shapes(self, key):
+        if key not in self.multiform:
+            face = self.doc.catalog.fonts[key]
+            self.multiform[key] = not face.get("outline") and any(
+                len(entries) > 1 for entries in face["variants"].values())
+        return self.multiform[key]
+
+    def font_plan(self, item, block, policy):
+        if not isinstance(policy, dict):
+            raise PaperInkError("补充字体列表无效")
+        auto, limit = policy.get("auto", True), policy.get("limit", 3)
+        preferred = block.get("fallbacks", [])
+        if (type(auto) is not bool or type(limit) is not int or not 1 <= limit <= 8
+                or not isinstance(preferred, list) or len(preferred) > 8):
+            raise PaperInkError("补充字体列表无效")
+        priority = [self.font(i) for i in preferred]
+        catalog = self.doc.catalog
+        missing = set()
+        for key, chars in item.font_requests().items():
+            missing.update(chars - catalog.matching_chars(key, chars))
+        if not missing:
+            return []
+        # Prefer the user's order, then cover the most remaining characters per slot.
+        coverage = {key: catalog.matching_chars(key, missing) for key in self.keys}
+        indices = {key: i for i, key in enumerate(self.keys)}
+        menus = []
+        while missing and len(item.fallback_fonts) < limit:
+            available = [key for key in self.keys if not coverage[key].isdisjoint(missing)]
+            if not available:
+                break
+            menus.append([indices[key] for key in available])
+            selected = next((key for key in priority if key in available), None)
+            if selected is None:
+                if not auto:
+                    break
+                selected = max(available, key=lambda key: len(coverage[key] & missing))
+            item.fallback_fonts.append(selected)
+            missing -= coverage[selected]
+        return menus
 
     def item(self, p, b, size=None):
         text = b["text"]
@@ -253,6 +295,7 @@ class Session:
                     drawings.append(block)
                     continue
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
+                self.font_plan(item, block, state.get("fontPolicy", {}))
                 if item.id in seen:
                     raise PaperInkError("书写区编号重复")
                 seen.add(item.id)
@@ -372,6 +415,8 @@ class Session:
         if op == "importGcode":
             path = self.pick("gcode")
             return read_strokes(path) if path else None
+        if op == "fontVariants":
+            return self.multiple_shapes(self.font(state["font"]))
         if op == "fontSample":
             key = self.font(state["font"])
             text = state.get("text", "")
@@ -404,9 +449,13 @@ class Session:
             result = []
             for block in state["blocks"]:
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
+                menus = self.font_plan(item, block, state.get("fontPolicy", {}))
                 lines = []
                 data = doc._layout(item, lines=lines)
-                result.append(dict(lines=lines, **ink_data(data)))
+                active = {item.font_key, *(g["font_key"] for g in data["placements"])}
+                result.append(dict(lines=lines, fallbacks=[self.keys.index(k) for k in item.fallback_fonts],
+                                   menus=menus, multi=any(self.multiple_shapes(k) for k in active),
+                                   **ink_data(data)))
             return result
         if op in ("batchReview", "batchGcode", "mergedPdf", "inkPages", "fullPages"):
             return self.export_pages(op, state)

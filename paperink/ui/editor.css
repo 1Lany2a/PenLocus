@@ -215,7 +215,14 @@ html[lang=en] #desk .line>button{white-space:normal}
 #desk .metrics input::-webkit-inner-spin-button{appearance:none}
 #desk .metrics input{appearance:textfield}
 #desk .metrics .dim span{right:6px}
-#desk #font{font-size:14px}
+#desk .fontField{display:grid;gap:6px;font-size:13px;min-width:0}
+#desk .fontChain{position:relative;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;overflow:clip}
+#desk .fontChain .pv-select{max-inline-size:none;font-size:14px;min-width:0;gap:4px;padding-inline:8px}
+#desk .fontChain .ico{flex:none}
+#desk .variantControl[hidden]{display:none}
+#desk .variantControl .parameterRow{display:grid;grid-template-columns:auto minmax(0,1fr) 64px;gap:6px}
+#desk .variantControl .parameterRow input[type=range]{min-width:0}
+#desk .variantControl label{font-size:12px}
 #desk :is(#content,[data-copy=content])>.block{gap:10px}
 #desk .typeHint{display:flex;align-items:center;justify-content:space-between;color:var(--pv-muted);font-size:12px}
 #desk .hit.typing .edge.w{width:4px;left:-4px}
@@ -273,6 +280,7 @@ html[lang=en] #desk .line>button{white-space:normal}
 #desk #files{min-width:0;flex-shrink:1}
 #desk #fileName{max-width:min(23vw,360px)}
 #desk #originTools .pv-button{padding:0;inline-size:var(--pv-control-size)}
+#desk #routeSnake[aria-pressed=true]{background:var(--pv-well);box-shadow:var(--pv-shadow-well);border-color:var(--pv-card-line)}
 #desk #originBtn[aria-pressed=true]{outline:1px solid var(--pv-focus);outline-offset:2px}
 #desk #originTools{display:flex;align-items:center;gap:3px;flex:none}
 #desk #modes:empty{display:none}

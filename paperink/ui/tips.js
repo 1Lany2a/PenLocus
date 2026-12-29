@@ -1,3 +1,4 @@
+// Keep control hints in sync with each feature and its English text in locale.js.
 const buttonNotes={
  winMin:['最小化','将域笔收起到任务栏，保留当前工程和编辑状态。'],
  winClose:['关闭窗口','退出域笔，若工程有未保存的修改会先提示你确认。','Alt + F4'],
@@ -75,7 +76,7 @@ const buttonNotes={
  '重新标定':['重新标定','返回纸面重新选择和微调本页的书写原点。'],
  '生成并校对':['生成并校对','生成本页 GRBL 指令，在内存中回放并逐笔核对。'],
  originReset:['清除本页原点','打开确认框，选择是否移除当前页面保存的原点。'],
- font:['字体','悬停预览字体，点击应用到选中文字，未选中文字时应用到整个书写区。'],
+ font:['主字体','新书写区沿用上一书写区的主字体。右侧字体仅补齐缺字。'],
  fmtReset:['清除字符格式','恢复书写区的基础字体和字号，将所选内容的字间距重置为零。'],
  '微调步长':['微调步长','设置每次点击方向按钮或按方向键时原点移动的距离。'],
  '位置与尺寸':['位置与尺寸','展开或收起精确设置，按毫米调整书写区的坐标、宽度和高度。'],
@@ -95,6 +96,7 @@ function describeControl(t){
   const title=t.matches('.fontCard')?note[0]:/[一-龥]/.test(name)?'PenLocus':name;
   note=[title,/[一-龥]/.test(desc)?(t.disabled?'Unavailable in the current mode.':title):desc,note[2]]
  }
+ if(t.matches('#font,.fallbackPicker')&&fonts[t.value])note=[note[0]+' · '+fonts[t.value],note[1]];
  const id=({originBtn:'origin',importBtn:'import',projectBtn:'open',textMode:'mode',drawMode:'mode',
   '导入 PDF':'import','打开工程':'open','创建副本':'duplicate','空白底稿':'blank'})[t.id||t.dataset.action]||t.id;
  if(Object.hasOwn(settings.keys,id)&&!t.disabled&&mode!=='anchor'&&!(id==='preview'&&mode==='preview'))
@@ -111,7 +113,19 @@ function controlNote(t){
  }[step];
  if(t.id==='hatch')return ['填充','沿闭合形状内部绘制平行线，可与虚线叠加。'];
  const id=t.id,dlg=t.closest('dialog'),title=localeUI.original(dlg,'aria-label');
- const text=t.dataset.action||localeUI.original(t);
+ const text=t.dataset.action||(t.matches('.switch')?localeUI.original(t.querySelector('input'),'aria-label'):localeUI.original(t));
+ if(t.matches('.variantControl'))return ['单字多形频率','调节同一个字使用其他字形的概率，只有提供多种字形的字体才生效。'];
+ if(t.matches('.parameterRow:has(#verticalShift)'))return ['上下浮动','随机改变每个字的上下位置，设为 0% 可关闭浮动。'];
+ if(t.matches('#fontList [role=option]'))return ['预览字体','悬停试写，点击应用到选中文字或整个书写区。'];
+ if(t.matches('#fallbackLimitOptions [role=option]'))return ['补充上限','每个文本框最多使用的补充字体数量，不含主字体。'];
+ if(t.matches('[id^=fallback][role=option]')){
+  if(text==='自动')return [text,'从这里开始重新自动匹配补充字体，保留左侧选择。'];
+  if(text==='移除补充字体')return [text,'移除此项及右侧的补充字体，保留左侧选择。'];
+  return ['选择补充字体','只补齐左侧字体缺少的字符，优先使用靠左的字体。']
+ }
+ if(t.matches('.fallbackPicker'))return ['补充字体','从左到右补齐缺字，已能显示的字符保持原字体。'];
+ if(id==='fallbackLimit')return ['补充上限','每个文本框最多使用的补充字体数量，不含主字体。'];
+ if(text==='自动补充缺字')return [text,'优先选用能补齐更多缺字的字体，关闭后可手动选择。'];
  if(id==='exportAll')return t.getAttribute('aria-pressed')==='true'?['取消全选','取消所有页面的导出选择。']:['全选','选中全部页面，按页码顺序导出。'];
  if(t.matches('.exportPage'))return ['选择导出页','点击选中或取消本页，可同时选择多页。'];
  if(text==='导出 PDF（仅笔迹）')return [text,'每个选中页单独保存为 PDF，只包含新增文本和绘迹。'];
@@ -136,6 +150,7 @@ function controlNote(t){
   return ['第 '+n+' 页','切换到第 '+n+' 页，查看该页的 '+(pages[n-1]?.length||0)+' 项笔迹。']
  }
  if(id==='multiSelect')return cardMode||more.length?['退出多选','清空选择并退出多选，绘制模式会恢复之前的工具。']:['多选笔迹','单击底稿上的笔迹或右侧卡片，批量锁定、复制或删除。'];
+ if(id==='routeSnake')return ['弓形','切换逐行交替方向的书写路径预览，保留单字笔顺。不会修改 G-code 导出设置。'];
  if(id==='paperBtn')return ['更改纸张大小',mode==='edit'?'按实物设置本页宽高，书写区保持原来的毫米位置。':'返回编辑模式后可设置当前页的纸张宽高。'];
  if(id==='applyPaper')return text==='新建'?['新建空白底稿','按指定宽高新建一页空白底稿。']:['应用纸张大小','更新本页尺寸并清除本页原点，请重新核对位置。'];
  if(text==='取消'&&dlg?.querySelector('#paperWidth'))return ['取消','关闭纸张设置，保留当前底稿和尺寸。'];
@@ -192,7 +207,7 @@ function controlNote(t){
  return note
 }
 
-const hintSelector='button,summary,.switch,.check,select,.stepper';
+const hintSelector='button,summary,.switch,.check,select,.stepper,.variantControl,.parameterRow:has(#verticalShift),#fontList [role=option],[id^=fallback][role=option]';
 function mountButtonHelp(){
  const tip=el('div','pv-tip');tip.id='actionTip';tip.setAttribute('role','tooltip');tip.setAttribute('popover','manual');tip.hidden=true;
  let current=null,job=0;
@@ -211,7 +226,7 @@ function mountButtonHelp(){
   tip.hidden=false;tip.style.left='0px';tip.style.top='0px';tip.showPopover();
   const r=t.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
   let x=r.left+(r.width-w)/2,y=r.bottom+8;
-  if(t.closest('#context')||t.matches('.thumbnail')){
+  if(t.closest('#context')||t.matches('.thumbnail,[role=option]')){
    if(r.right+w+14<=innerWidth){x=r.right+12;y=r.top}
    else if(r.left-w-14>=0){x=r.left-w-12;y=r.top}
   }
@@ -250,6 +265,10 @@ function mountButtonHelp(){
   }
   if(current&&(!current.isConnected||!current.getClientRects().length))hide()
  }).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','aria-pressed','data-set']});
+ // Return the shared tip before dialog cleanup strips IDs from descendants.
+ root.addEventListener('close',e=>{
+  if(e.target.contains(tip)){hide();root.append(tip)}
+ },true);
  root.addEventListener('pointerover',enter,true);
  root.addEventListener('focusin',enter,true);
  root.addEventListener('pointerout',leave,true);

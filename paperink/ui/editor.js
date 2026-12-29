@@ -6,6 +6,7 @@ const paths={
  lock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
  unlock:"M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0M12 14v3",
  multi:"M3 5l2 2 4-4M12 5h9M3 12l2 2 4-4M12 12h9M3 19l2 2 4-4M12 19h9",
+ bow:"M4 5h13a3.5 3.5 0 0 1 0 7H7a3.5 3.5 0 0 0 0 7h13m-3-3 3 3-3 3",
  paper:"M4 2h16v20H4zM8 16l8-8m-5 0h5v5m-8-2v5h5",
  minimize:"M4 12H20",maximize:"M4 4H20V20H4Z",restore:"M4 8H16V20H4Z M8 8V4H20V16H16",
  down:"M6 9l6 6 6-6",left:"M15 5l-7 7 7 7",right:"M9 5l7 7-7 7",
@@ -71,7 +72,7 @@ function warn(text,dialog=null){
 function toast(text){clearTimeout(timer);$('toast').textContent=text;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,2300)}
 const rule=()=>el('hr','rule'), clamp=(n,a,b)=>Math.max(a,Math.min(b,n)),round=n=>Math.round(n*1000)/1000;
 let fonts=[],seq=0;
-const newTextDefaults=()=>({text:'',size:6.5,gap:0,line:14,align:'start',font:0,random:true,power:50,seed:37,simulation:{vertical:50}});
+const newTextDefaults=()=>({text:'',size:6.5,gap:0,line:14,align:'start',font:0,random:true,power:50,seed:37,simulation:{vertical:50,variant_rate:50}});
 let textDefaults=newTextDefaults();
 function make(text,x,y,w,h,size=textDefaults.size){
  return {...structuredClone(textDefaults),id:++seq,text,x,y,w,h,size}
@@ -501,6 +502,8 @@ inline.onkeydown=e=>{
 function syncControls(){
  if(mode!=='edit')return;
  let b=selectedItem()||textDefaults,active=!drawing;
+ // Inherit only the box's primary face, never a range style or a fallback.
+ if(selected&&active&&!more.length&&!b.kind)textDefaults.font=b.font;
  for(const c of document.querySelectorAll('#formatTools button')){
   if(c.tagName!=='BUTTON')continue;
   c.disabled=!active;
@@ -515,6 +518,7 @@ function syncControls(){
   }
  }
  if(!$('font'))return;
+ syncFontChain(b);
  for(let k of ['font','size','gap','line']){
   const c=$(k);if(!c)continue;
   if(k==='font'){
@@ -728,8 +732,9 @@ function revealOptions(list,opening,done){
 }
 function openOptions(trigger,list,index){
  const rect=trigger.getBoundingClientRect();
+ const menuWidth=trigger.closest('.fontChain')?trigger.closest('.fontChain').clientWidth:rect.width;
  const below=innerHeight-rect.bottom,above=rect.top,up=below<240&&above>below;
- Object.assign(list.style,{left:rect.left+'px',width:rect.width+'px',
+ Object.assign(list.style,{left:Math.min(rect.left,innerWidth-menuWidth-10)+'px',width:menuWidth+'px',
   maxHeight:Math.min(330,Math.max(50,(up?above:below)-14))+'px',
   top:up?'auto':rect.bottom+4+'px',bottom:up?innerHeight-rect.top+4+'px':'auto'});
  trigger.setAttribute('aria-expanded','true');
@@ -847,12 +852,14 @@ function simulationPanel(b){
  }
  const panel=col(
   row(el('strong','','手写模拟'),ib('simulationSettings','settings','手写模拟参数',()=>simulationSettings(b))),
+  el('div','variantControl',parameterSlider('单字多形频率','variantRate',settings.variant_rate??0,v=>adjust('variant_rate',v,'variants'))),
   section('随机笔迹',b.random,on=>batch({random:on}),()=>batch({seed:freshSeed()}),
    slider('强度','inkPower',b.power,v=>batch({power:v,strengths:undefined},'power'))),
   section('随机涂改',!!settings.correct,on=>adjust('correct',on),()=>adjust('seed',freshSeed()),
    slider('强度','strikePower',settings.strength??50,v=>adjust('strength',v,'strength')),
    slider('频率','strikeFrequency',settings.rate??5,v=>adjust('rate',v,'rate')))
  );
+ panel.querySelector('.variantControl').hidden=true;
  panel.classList.add('simulation');return panel
 }
 // Keep the outgoing field in flow until the rest of the tools slide back.
@@ -873,6 +880,78 @@ function slideBody(tools,old){
                {height:height+'px',marginBottom:'0px',transform:'translateY(0)',clipPath:'inset(0 0 0 0)'}];
  const motion=field.animate(current?frames:frames.reverse(),{duration:215,easing:'cubic-bezier(.2,.72,.26,1)',id:'slideBody'});
  if(!current)motion.finished.then(()=>field.remove(),()=>field.remove())
+}
+function syncFontChain(block){
+ const chain=$('font').parentElement,items=selected?group():[block];
+ if(!chain.classList.contains('fontChain'))return;
+ const data=items.map(b=>b.text?currentInk(b):{fallbacks:[],menus:[]});
+ // Keep the current controls mounted while a later keystroke is being laid out.
+ if(data.some(entry=>!entry))return;
+ const control=$('variantRate')?.closest('.variantControl');
+ if(control){
+  const cache=source.variantFonts??=new Map();
+  for(const b of items){
+   if(b.text||cache.has(b.font))continue;
+   const index=b.font,ctx=source;
+   cache.set(index,false);
+   requestNative('fontVariants',{version:ctx.version,page:page+1,font:index}).then(multi=>{
+    cache.set(index,multi);
+    if(ctx===source&&multi)syncControls()
+   }).catch(()=>cache.delete(index))
+  }
+  control.hidden=!data.some((entry,i)=>entry.multi||(!items[i].text&&cache.get(items[i].font)))
+ }
+ // The most complete chain is the editing template for the selection.
+ const depth=it=>(it.fallbacks?.length||0)+(it.menus?.length||0);
+ const plan=data.reduce((best,it)=>depth(it)>depth(best)?it:best,{});
+ const {fallbacks=[],menus=[]}=plan;
+ const signature=JSON.stringify([settings.autoFallback,fallbacks,menus]);
+ if(chain.dataset.plan===signature)return;
+ chain.dataset.plan=signature;
+ const old=[...chain.children].filter(n=>!n.inert),rects=old.map(n=>n.getBoundingClientRect());
+ chain.getAnimations({subtree:true}).filter(a=>a.id==='fontMotion').forEach(a=>a.cancel());
+ chain.querySelectorAll('[inert]').forEach(n=>n.remove());
+ const oldHeight=chain.offsetHeight;
+ for(const node of old.slice(1))node.remove();
+ menus.forEach((indices,slot)=>{
+  const entries=indices.map(i=>[i,fonts[i]]);
+  if(fallbacks[slot]===undefined)entries.unshift([-1,'选择补充字体']);
+  else entries.push([-1,settings.autoFallback?'自动':'移除补充字体']);
+  const picker=optionPicker('fallback'+slot,'补充字体',entries,fallbacks[slot]??-1,value=>{
+   const next=fallbacks.slice();
+   if(+value<0){
+    if(next[slot]!==undefined)batch(()=>({fallbacks:next.slice(0,slot)}));
+    return
+   }
+   next[slot]=+value;
+   batch(()=>({fallbacks:[...new Set(next)]}))
+  });
+  picker.classList.add('fallbackPicker');
+  picker.disabled=items.some(b=>b.locked);
+  chain.append(picker)
+ });
+ // Six tracks allow a final row of one, two or three equal-width pickers.
+ const count=chain.children.length;
+ for(const [i,node] of [...chain.children].entries()){
+  const rowSize=Math.min(3,count-Math.floor(i/3)*3);
+  node.style.gridColumn='span '+6/rowSize
+ }
+ if(reducedMotion.matches||old.length===count)return;
+ const motion={id:'fontMotion',duration:210,easing:'cubic-bezier(.2,.72,.26,1)'};
+ const bounds=chain.getBoundingClientRect();
+ if(oldHeight!==chain.offsetHeight)chain.animate([{height:oldHeight+'px'},{height:chain.offsetHeight+'px'}],motion);
+ for(const [i,node] of [...chain.children].entries()){
+  const r=node.getBoundingClientRect(),prev=rects[i];
+  if(prev)node.animate([{width:prev.width+'px'},{width:r.width+'px'}],motion);
+  else node.animate([{opacity:0,transform:'translateX(55%)'},{opacity:1,transform:'none'}],motion)
+ }
+ for(let i=chain.children.length;i<old.length;i++){
+  const node=old[i],r=rects[i];
+  node.inert=true;node.removeAttribute('id');node.removeAttribute('aria-controls');
+  Object.assign(node.style,{position:'absolute',gridColumn:'auto',left:r.left-bounds.left+'px',top:r.top-bounds.top+'px',width:r.width+'px'});
+  chain.append(node);
+  node.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateX(65%)'}],motion).onfinish=()=>node.remove()
+ }
 }
 function showEditor(c,b,single){
  if(single){
@@ -920,7 +999,7 @@ function showEditor(c,b,single){
   return field
  }
  const bar=el('div','');bar.id='formatTools';formatBar(bar);
- c.append(el('label','stack','字体',ft),
+ c.append(el('div','fontField',el('label','','字体'),el('div','fontChain',ft)),
   el('div','fields metrics',metric('字体大小','size',2,20),metric('字间距','gap',0,12),metric('行距','line',2,40)),bar,
   rule(),simulationPanel(b));
  if(single){coords();c.append(rule(),fold('位置与尺寸',fields))}
@@ -928,7 +1007,7 @@ function showEditor(c,b,single){
   c.classList.add('readOnly');
   for(const node of c.querySelectorAll('textarea,input,button')){
    node.setAttribute('aria-disabled','true');
-   if(node.matches('textarea,input[type=number]'))node.readOnly=true;
+   if(node.matches('textarea,input[type=number],.parameterValue input'))node.readOnly=true;
    else if(node.type==='checkbox')node.disabled=true
   }
  }
@@ -1148,9 +1227,16 @@ document.addEventListener('pointerdown',e=>{
 },true);
 let lastProblem='';
 function syncProblem(){
- const bad=mode==='edit'&&group().find(b=>layout(b).overflow);
- const key=bad?bad.id+':'+problemText(bad):'';
- if(key&&key!==lastProblem)warn(problemText(bad));
+ const items=mode==='edit'?group().filter(b=>b.text):[];
+ if(items.some(b=>!currentInk(b)))return;
+ const bad=items.find(b=>layout(b).overflow);
+ // Reaching the limit is informational when every glyph is covered.
+ const target=bad||items.find(b=>currentInk(b).fallbacks?.length===settings.fallbackLimit);
+ const message=bad?problemText(bad):'补充字体已达上限';
+ const key=target?target.id+':'+message:'';
+ if(key&&key!==lastProblem)warn(message);
+ if(!key&&lastProblem&&localeUI.original($('canvasWarning'))===lastProblem.slice(lastProblem.indexOf(':')+1))
+  $('canvasWarning').classList.remove('visible');
  lastProblem=key
 }
 function sync(){
@@ -1190,7 +1276,10 @@ function pageItemCounts(i){
 function previewStatus(){
  return inkOnly==='route'?'浅色抬笔 · 深色落笔':'只读预览'
 }
-let pathRevision=0;
+let pathRevision=0,routeSnake=null;
+function routeSerpentine(){
+ return routeSnake??(settings.exportDefaults?settings.snake:!!options.serpentine)
+}
 const routeLayer=el('div','inkLayer routeLayer');
 routeLayer.hidden=true;sheet.append(routeLayer);
 async function showRoute(enabled){
@@ -1198,7 +1287,8 @@ async function showRoute(enabled){
  routeLayer.hidden=true;routeLayer.replaceChildren();
  if(!enabled)return;
  const data=payload(),origin=anchors[page];
- if(settings.exportDefaults)data.options={...options,serpentine:settings.snake,return_to_start:settings.back};
+ data.options={...options,serpentine:routeSerpentine()};
+ if(settings.exportDefaults)data.options.return_to_start=settings.back;
  try{
   const lines=await requestNative('pathPreview',data);
   if(version!==pathRevision||mode!=='preview')return;
@@ -1224,6 +1314,7 @@ async function showRoute(enabled){
 }
 function setPreviewLayer(pure){
  inkOnly=pure;
+ if($('routeSnake'))$('routeSnake').hidden=pure!=='route';
  root.dataset.layer=pure?'ink':'paper';
  const bar=$('modes');
  Array.from(bar.children).forEach((button,i)=>button.setAttribute('aria-pressed',String(i===(pure==='route'?2:Number(pure)))));
@@ -1242,7 +1333,7 @@ function render(){stopZoom();stopEdit();hideMenu();tap=null;
  if(preview){
   if(!m.childElementCount)m.append(btn('叠加预览',()=>setPreviewLayer(false)),btn('纯笔迹',()=>setPreviewLayer(true)),btn('书写路径',()=>setPreviewLayer('route')));
   setPreviewLayer(inkOnly)
- }else{showRoute(false);m.replaceChildren();m.removeAttribute('data-indicator')}
+ }else{routeSnake=null;showRoute(false);m.replaceChildren();m.removeAttribute('data-indicator')}
  originTools($('originTools'),align);
  $('libraryBtn').disabled=$('settingsBtn').disabled=align;
  syncDrawingTools();
@@ -1717,7 +1808,18 @@ function originTools(m,align){
  b.setAttribute('aria-pressed',String(align));
  const paper=ib('paperBtn','paper','更改纸张大小',()=>paperDialog());
  paper.disabled=mode!=='edit';
- m.replaceChildren(b,paper);updateOriginLabel()
+ m.replaceChildren(b,paper);
+ if(mode==='preview'){
+  const snake=ib('routeSnake','bow','弓形',()=>{
+   routeSnake=!routeSerpentine();
+   snake.setAttribute('aria-pressed',String(routeSnake));
+   showRoute(true)
+  });
+  snake.hidden=inkOnly!=='route';
+  snake.setAttribute('aria-pressed',String(routeSerpentine()));
+  m.append(snake)
+ }
+ updateOriginLabel()
 }
 function updateOriginLabel(){
  const a=mode==='anchor'?anchor:anchors[page],b=$('originBtn');

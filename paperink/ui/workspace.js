@@ -14,7 +14,7 @@ const commands={
 };
 const defaultKeys=Object.fromEntries(Object.entries(commands).map(([k,v])=>[k,v[1]]));
 const validKey=k=>typeof k==='string'&&/^Ctrl\+(Shift\+)?[A-Z0-9]$/.test(k)&&!/[ACVXYZ]$/.test(k);
-let settings={language:'zh-CN',snake:false,back:false,dwell:false,exportDefaults:false,paper:[210,297],grid:true,spacing:5,keys:{...defaultKeys},guided:false,hints:true};
+let settings={autoFallback:true,fallbackLimit:3,language:'zh-CN',snake:false,back:false,dwell:false,exportDefaults:false,paper:[210,297],grid:true,spacing:5,keys:{...defaultKeys},guided:false,hints:true};
 let panelWrite=Promise.resolve();
 function rememberPanels(){
  const state={rail:railOpen,side:sideOpen};
@@ -27,7 +27,8 @@ async function initializeWorkspace(){
   localeUI.set(settings.language);
   if(typeof panels.rail==='boolean')railOpen=panels.rail;
   if(typeof panels.side==='boolean')sideOpen=panels.side;
-  for(const k of ['grid','guided','hints','snake','back','dwell','exportDefaults'])if(typeof p[k]==='boolean')settings[k]=p[k];
+  for(const k of ['autoFallback','grid','guided','hints','snake','back','dwell','exportDefaults'])if(typeof p[k]==='boolean')settings[k]=p[k];
+  if(Number.isInteger(p.fallbackLimit)&&p.fallbackLimit>=1&&p.fallbackLimit<=8)settings.fallbackLimit=p.fallbackLimit;
   if(Array.isArray(p.paper)&&p.paper.length===2&&p.paper.every(v=>Number.isFinite(v)&&v>=6&&v<=2000))settings.paper=p.paper;
   if(Number.isFinite(p.spacing)&&p.spacing>=1&&p.spacing<=100)settings.spacing=p.spacing;
   const keys=Object.keys(commands);
@@ -100,6 +101,14 @@ $('settingsBtn').onclick=()=>{
    settingLink('快捷键','自定义',()=>keySettings(draft))),
   settingSection('纸张与绘制',paper,
    row('绘制时默认显示网格',toggle('默认显示网格',draft.grid,v=>draft.grid=v)),size),
+  settingSection('字体补充',
+   row('自动补充缺字',toggle('自动补充缺字',draft.autoFallback,v=>{
+    draft.autoFallback=v;
+    if(!v)warn('已关闭自动补充，请手动选择补充字体',d);
+    else d.querySelector('.dialogWarning')?.classList.remove('visible')
+   })),
+   row('补充上限',optionPicker('fallbackLimit','补充上限',Array.from({length:8},(_,i)=>[i+1,String(i+1)]),
+    draft.fallbackLimit,v=>draft.fallbackLimit=+v))),
   settingSection('G-code 导出默认值',...exports.map(([key,name])=>
    row(name,toggle(name,draft[key],v=>{draft[key]=v;draft.exportDefaults=true}))))
  ));
@@ -115,7 +124,9 @@ $('settingsBtn').onclick=()=>{
    if(draft.grid!==settings.grid)grid=draft.grid;
    if(draft.spacing!==settings.spacing)spacing=draft.spacing;
    const switched=settings.language!==draft.language;
+   const reflow=settings.autoFallback!==draft.autoFallback||settings.fallbackLimit!==draft.fallbackLimit;
    settings=draft;d.close();
+   if(reflow)refreshFontLayouts();
    if(switched){
     localeUI.set(settings.language);
     requestAnimationFrame(()=>{syncDrawingTools();sync();window.dispatchEvent(new Event('resize'))})

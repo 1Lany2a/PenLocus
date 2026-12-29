@@ -33,6 +33,9 @@ Use thumbnails or the page field to navigate. Zoom at the pointer with the wheel
 
 Search the library by name. Type up to 16 characters below the list to compare paths and spot missing glyphs. Import individual stroke fonts (`.json`, `.json.gz`), a supported `graphics.txt`, TTF or OTF. Imported fonts stay on this computer. Outline fonts can produce hollow letters. Choose stroke fonts for single-line writing. Switching languages does not add glyphs. See [font notes](../FONTS.md).
 
+In **Settings → Font fallback**, automatic fallback starts on with a limit of three additional fonts (1–8). PenLocus tries the selected font first and then checks fallback fonts from left to right. It favors fonts covering more missing characters. Each dropdown can be changed separately, even in manual mode. With multiple boxes selected, the longest chain is the template for changes. Each row holds up to three selectors. Red alerts indicate that the limit was reached, no suitable font was found or automatic fallback was turned off. When moving a project, only custom fonts need to be imported again.
+
+- **Alternate glyph rate** appears for fonts with multiple forms. At 0% the first form is used throughout. At 100% each repetition switches to a different form within the box. New boxes start at 50%. Older projects retain the first form unless configured otherwise.
 - **Stroke variation** controls overall strength, character height, width, slant, stroke offset and curvature.
 - **Corrections** are off by default. The plotter occasionally crosses out one or two characters and rewrites them. Adjust intensity, frequency, pair probability, strike height and rewrite gap. Leave room for the rewrite. Both the strike and replacement appear in PDF and G-code.
 

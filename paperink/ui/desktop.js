@@ -6,7 +6,13 @@ const inkCache=new Map();
 const serialize=()=>JSON.stringify({pages:committedPages(),anchors,sizes,options});
 const payload=()=>({version:source.version,page:page+1,pages:committedPages(),anchors,sizes,options});
 
+const fontRevision=()=>[settings.autoFallback,settings.fallbackLimit,fonts.length].join();
+function refreshFontLayouts(){
+ inkCache.clear();paint();sync();
+ pages.forEach((_,i)=>scheduleLayout(i))
+}
 async function requestNative(op,state){
+ if(op==='layout'||state?.pages)state={...state,fontPolicy:{auto:settings.autoFallback,limit:settings.fallbackLimit}};
  const answer=await window.pywebview.api.request(op,state);
  if(answer.error)throw new Error(answer.error);
  return answer.data
@@ -140,7 +146,7 @@ function watchPages(col){
 const waiting=new Set();
 let layoutTimer,computing=false;
 function inkKey({locked,...geometry}){
- return JSON.stringify(geometry)
+ return JSON.stringify([fontRevision(),geometry])
 }
 function currentInk(b){
  if(b.kind)return null;
@@ -157,13 +163,13 @@ async function typeset(){
  if(computing||!waiting.size)return;
  const i=waiting.has(page)?page:waiting.values().next().value;
  waiting.delete(i);
- const ctx=source,size=sizes[i];
+ const ctx=source,size=sizes[i],policy=fontRevision();
  const blocks=structuredClone((pages[i]||[]).filter(b=>b.text&&!currentInk(b)));
  computing=true;
  try{
   if(!blocks.length)return;
   const results=await requestNative('layout',{page:i+1,version:ctx.version,size,blocks});
-  if(ctx!==source||size!==sizes[i])return;
+  if(ctx!==source||size!==sizes[i]||policy!==fontRevision())return;
   blocks.forEach((b,n)=>{
    const key=inkKey(b),live=pages[i].find(x=>x.id===b.id);
    if(!live||key!==inkKey(live))return;
@@ -184,7 +190,7 @@ async function typeset(){
    }
   }else mini(i)
  }catch(error){
-  if(ctx!==source||size!==sizes[i])return;
+  if(ctx!==source||size!==sizes[i]||policy!==fontRevision())return;
   for(const b of blocks)inkCache.set(b.id,{key:inkKey(b),error:error.message,overflow:true});
   if(i===page){paint();sync();warn(error.message)}
  }finally{
@@ -201,7 +207,12 @@ function layout(b,current=currentInk(b)){
 function problemText(b){
  const data=b&&currentInk(b);
  if(data?.error)return data.error;
- if(data?.missing.length)return '字体缺字 · '+data.missing.slice(0,15).join(' ');
+ if(data?.missing.length){
+  const used=data.fallbacks.length;
+  const reason=used>=settings.fallbackLimit?'补充字体已达上限':
+   !settings.autoFallback&&data.menus.length>used?'已关闭自动补充，请手动选择补充字体':'暂无可用的补充字体';
+  return reason+' · 缺字 · '+data.missing.slice(0,15).join(' ')
+ }
  return '文字超出区域，请扩大选框或减小字体'
 }
 function drawInk(b,ink=currentInk(b)||(mode==='edit'&&b.text?inkCache.get(b.id):null)){
@@ -320,7 +331,7 @@ $('libraryBtn').onclick=()=>{
   try{
    const result=await requestNative('importFont',{version:source.version,page:page+1});
    if(!result)return;
-   fonts=result;
+   fonts=result;refreshFontLayouts();
    if(!d.open)return;
    show(fonts.length-1);
    info.textContent='已导入 '+fonts.at(-1)
