@@ -420,7 +420,7 @@ $('export').onclick=async()=>{
  }
  const actions=col(
   choice('doc','导出 PDF（仅笔迹）','逐页保存，不含底稿',()=>savePdf('inkPages')),
-  choice('doc','导出 PDF','包含底稿和笔迹，可合并或分开保存',()=>{
+  choice('doc','导出 PDF','底稿和笔迹静态输出，不保留交互字段及批注对象',()=>{
    if(!requirePages())return;
    if(selectedNumbers().length===1)return savePdf('fullPages');
    const format=dialog('导出 PDF',col(

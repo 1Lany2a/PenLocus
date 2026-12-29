@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 
 import pymupdf
+from PIL import Image, ImageChops
 
 from .core import Document, PaperInkError
 
@@ -41,13 +42,30 @@ def ink_pdf_bytes(doc: Document, page_number: int, *, allow_empty=False) -> byte
         return out.tobytes(garbage=4, deflate=True)
 
 
-def _appearance_digest(page):
+def _appearance(page):
     # Bound memory even for posters. Only used for pages with annotations.
     scale = min(2, 2048 / max(page.rect.width, page.rect.height))
-    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), annots=True).digest
+    return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), annots=True)
 
 
-def _freeze_appearances(source, numbers):
+def _same_appearance(before, after):
+    if before.irect != after.irect:
+        return False
+
+    def rgb(pix):
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+    # Highlight blending can round a channel by one level during bake.
+    # Never permit a larger local change, even on a very large page.
+    delta = ImageChops.difference(rgb(before), rgb(after))
+    if any(high > 1 for _, high in delta.getextrema()):
+        return False
+    red, green, blue = delta.split()
+    changed = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    return changed.histogram()[1] * 100 <= before.width * before.height
+
+
+def _freeze_appearances(source, numbers, original):
     if source.xref_get_key(source.pdf_catalog(), "AcroForm/XFA")[0] != "null":
         raise PaperInkError("不支持动态 XFA 表单，请先将底稿另存为静态 PDF")
     regenerate = source.xref_get_key(source.pdf_catalog(), "AcroForm/NeedAppearances")[1] == "true"
@@ -61,15 +79,19 @@ def _freeze_appearances(source, numbers):
                     regenerate or source.xref_get_key(xref, "AP/N")[0] == "null"):
                 raise PaperInkError(f"第 {n} 页表单缺少可靠外观，请先将底稿另存为静态 PDF")
             if n not in before:
-                before[n] = _appearance_digest(page)
+                before[n] = _appearance(page).digest
     if not before:
         return
     # A live page retains its old annotation cache across bake and can render twice.
     del page
     source.bake(annots=True, widgets=True)
     for n, expected in before.items():
-        if _appearance_digest(source[n - 1]) != expected:
-            raise PaperInkError(f"第 {n} 页表单或批注外观发生变化，已停止导出")
+        after = _appearance(source[n - 1])
+        if after.digest != expected:
+            # Rerender only mismatches. Avoid retaining every page's pixmap.
+            with pymupdf.open(stream=original, filetype="pdf") as pristine:
+                if not _same_appearance(_appearance(pristine[n - 1]), after):
+                    raise PaperInkError(f"第 {n} 页表单或批注外观发生变化，请先将底稿另存为静态 PDF")
 
 
 def _composite(doc, source, numbers):
@@ -96,7 +118,7 @@ def composite_pdf_files(doc, numbers, *, merge):
     # Each selected page is consumed exactly once from a private memory copy.
     with pymupdf.open(stream=doc._source_bytes, filetype="pdf") as source:
         try:
-            _freeze_appearances(source, numbers)
+            _freeze_appearances(source, numbers, doc._source_bytes)
         except PaperInkError:
             raise
         except Exception as exc:

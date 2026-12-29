@@ -115,7 +115,7 @@ function controlNote(t){
  if(id==='exportAll')return t.getAttribute('aria-pressed')==='true'?['取消全选','取消所有页面的导出选择。']:['全选','选中全部页面，按页码顺序导出。'];
  if(t.matches('.exportPage'))return ['选择导出页','点击选中或取消本页，可同时选择多页。'];
  if(text==='导出 PDF（仅笔迹）')return [text,'每个选中页单独保存为 PDF，只包含新增文本和绘迹。'];
- if(text==='导出 PDF')return [text,'保留底稿和笔迹，多页可合并为一个 PDF 或逐页保存。'];
+ if(text==='导出 PDF')return [text,'可合并或逐页保存。表单与批注只保留可见外观，不可继续编辑。'];
  if(text==='导出 G-code')return [text,'逐页确认未标定的原点，校对后每页保存一个 G-code 文件。'];
  if(id==='selectAllStrokes')return t.getAttribute('aria-pressed')==='true'?['取消全选','清空全部勾选，保持多选模式。']:['全选','选中当前列表的全部笔迹，包括尚未展开的卡片。'];
  if(id==='brush-eraser')return ['橡皮','单击或拖动擦除未锁定的绘迹，在右侧滚动调节半径。'];
