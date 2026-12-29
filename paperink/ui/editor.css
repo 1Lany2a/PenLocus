@@ -10,18 +10,15 @@ html,body {height:100%;margin:0;overflow:hidden}
 #desk .sep{height:20px;width:1px;background:var(--pv-line);margin:0 6px}
 #desk .top{flex:none;display:flex;align-items:center;justify-content:space-between;gap:34px;background:var(--pv-panel);border-bottom:1px solid var(--pv-line);height:62px;padding:0 20px;user-select:none}
 #desk #uiLanguage{width:160px;height:34px;padding-inline:10px}
-html[lang=en] #desk .brand{font-size:0}
-html[lang=en] #desk .brand span{font-size:17px}
 html[lang=en] #desk .pv-heading h2{font-size:15px}
 html[lang=en] #desk .drawPalette .pv-button{font-size:11px}
 html[lang=en] #desk .metrics label{font-size:12px}
 html[lang=en] #desk .fileActions .pv-button{padding-inline:8px}
 html[lang=en] #desk .line>button{white-space:normal}
 @media(max-width:1000px){html[lang=en] #desk .top .line{gap:4px}}
-#desk .brand{font-size:18px;letter-spacing:.02em;white-space:nowrap;margin-right:5px}
-#desk .brand span{font-size:16px;letter-spacing:0;font-weight:600}
+#desk .brand{font-size:20px;font-weight:650;line-height:1.1;letter-spacing:-.02em;white-space:nowrap;margin-right:5px}
 #desk .top>.line:last-child,#desk .fileActions,#desk #dirty{flex:none}
-@media(max-width:1140px){#desk .brand span{display:none}}
+@media(max-width:1140px){#desk .brand{font-size:17px}}
 #desk .logo{height:36px;width:36px;flex:none}
 #desk .ico{width:17px;height:17px;display:block;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #desk .quiet{background:transparent;border-color:transparent;box-shadow:none}
@@ -335,7 +332,7 @@ html[lang=en] #desk .line>button{white-space:normal}
 #desk .windowEdge:is(.w,.nw,.sw){left:0}
 #desk .windowEdge:is(.e,.ne,.se){right:0}
 @media(max-width:1190px){
- #desk .top .brand span,#desk #dirty{display:none}
+ #desk #dirty{display:none}
  #desk #windowControls button{width:32px}
  #desk .top{gap:20px}
 }
@@ -477,7 +474,11 @@ html[lang=en] #desk .line>button{white-space:normal}
  #desk .simulationSliders{transition:grid-template-rows 230ms var(--pv-ease),opacity 170ms ease}
 }
 #desk .simulation input[type=range],#desk .simulationDialog input[type=range]{min-width:60px}
-#desk .simulationDialog output{min-width:52px}
+#desk .simulationDialog .parameterRow{display:grid;grid-template-columns:min(30vw,122px) minmax(0,1fr) 68px;gap:6px}
+#desk .parameterRow label{padding-right:6px}
+#desk .parameterRow input[type=range]{width:100%;min-width:0}
+#desk .parameterValue input{min-height:30px;padding:4px 26px 4px 7px;text-align:right}
+#desk .parameterValue input:focus-visible{outline:none;border-color:var(--pv-focus);box-shadow:0 0 0 1px var(--pv-focus)}
 #desk .simulation output{min-width:42px}
 #desk .simulationDialog .block{gap:14px}
 
@@ -700,3 +701,38 @@ html[lang=en] #desk #preview .txt{min-width:4em}
 }
 
 @media(max-width:910px){#desk .top .fileActions .ico,#desk .top .logo{display:none}}
+
+#desk .pv-dialog.exportDialog{
+ --peek-width:min(210px,20vw);
+ width:min(830px,calc(100vw - var(--peek-width) - 44px));max-width:none;
+ margin-left:max(calc(var(--peek-width) + 26px),calc(50vw - 415px));overflow:visible
+}
+.exportGrid{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+.exportGrid>div{min-width:0}
+.exportList{display:grid;gap:9px;overflow:auto;max-height:32vh;padding:3px 6px 5px 2px}
+#desk .exportDialog .pv-heading{display:grid;grid-template-columns:auto 1fr auto;position:relative}
+.exportCount{font-size:13px;font-weight:400}
+#desk #exportAll{position:absolute;right:calc(50% + 10px)}
+#desk .exportGrid .exportList{scrollbar-width:none}
+.exportGrid .exportList::-webkit-scrollbar{display:none}
+.exportGrid .exportList{max-height:min(51vh,430px);padding:var(--pv-space-3);gap:var(--pv-space-2)}
+#desk .exportPage{white-space:normal;width:100%}
+#desk .exportPage[aria-pressed=true],#desk #exportAll[aria-pressed=true]{
+ border-color:var(--pv-ink);background:var(--pv-hover)
+}
+.exportPage .pv-preview{padding-right:20px}
+.exportPage[aria-pressed=true]::after{content:"✓";position:absolute;right:13px;bottom:8px;font-weight:650}
+.exportPeek{opacity:0;visibility:hidden;
+ position:absolute;right:calc(100% + 14px);top:50%;transform:translateY(-50%);
+ width:var(--peek-width);max-height:70vh;background:white;box-shadow:var(--pv-shadow-card);
+ border:1px solid var(--pv-card-line);border-radius:8px;overflow:hidden;pointer-events:none
+}
+.exportPeek.show{opacity:1;visibility:visible}
+@media(prefers-reduced-motion:no-preference){
+ .exportPeek{transition:opacity 150ms ease,visibility 0s 150ms}
+ .exportPeek.show{transition-delay:0s}
+ .exportPeek.show .sheetSvg{animation:peekIn 170ms var(--pv-ease)}
+ @keyframes peekIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+}
+.reviewSubmit{display:flex;justify-content:flex-end}
+@media(max-width:850px){#desk #exportAll{right:59px}.exportGrid{grid-template-columns:1fr}.exportGrid .exportList{max-height:28vh}}

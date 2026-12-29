@@ -65,7 +65,37 @@ def exercise(folder):
             assert js("""smoothPen([[1,2]],1).length===1 &&
                 smoothPen([[1,2],[1.01,2]],1).length===2 &&
                 smoothPen([[0,0],[10,0],[10,10]],1).some(([x,y])=>Math.hypot(10-x,y)<.2)""")
-            js("openDocument('import');true")
+            assert js("document.querySelector('.brand').textContent==='PenLocus' && pageItemCounts(0)==='文本 0 · 绘迹 0'")
+            js("simulationSettings(textDefaults);true")
+            wait_for("!!$('verticalShift')")
+            assert js("""$('verticalShift').value==='50' && (() => {
+                const tracks=[...document.querySelectorAll('.parameterRow input[type=range]')];
+                return tracks.length===9 && tracks.every(t=>t.offsetWidth===tracks[0].offsetWidth &&
+                    t.offsetLeft===tracks[0].offsetLeft && t.offsetWidth>60)
+            })()""")
+            js("""window.verticalValue=$('verticalShift').parentElement.querySelector('.dim .pv-input');
+                verticalValue.value=73;verticalValue.dispatchEvent(new Event('input'));true""")
+            assert js("$('verticalShift').value==='73'")
+            js("""$('verticalShift').value=27;$('verticalShift').dispatchEvent(new Event('input'));true""")
+            assert js("verticalValue.value==='27'")
+            assert js("""(()=>{
+                const field=verticalValue, track=$('verticalShift');
+                field.focus();
+                const gap=field.getBoundingClientRect().left-track.getBoundingClientRect().right;
+                if(gap<0||gap>7||parseFloat(getComputedStyle(field).borderRadius)<=0)return false;
+                for(const v of ['0','100','37']){
+                    field.value=v;field.dispatchEvent(new Event('input'));
+                    if(track.value!==v)return false
+                }
+                for(const v of ['101','-1','1e2','2.5','abc','%']){
+                    field.value=v;field.dispatchEvent(new Event('input'));
+                    if(field.value!=='37'||track.value!=='37')return false
+                }
+                field.select();
+                return !field.dispatchEvent(new InputEvent('beforeinput',
+                    {cancelable:true,data:'999',inputType:'insertFromPaste'}))
+            })()""")
+            js("document.querySelector('dialog[open]').close();openDocument('import');true")
             wait_for("pages.length===3 && !busy")
             js("""setDrawing(true);brush='polyline';
                 window.pt=(x,y)=>drawDown({target:sheet},{x,y},()=>{});
@@ -80,6 +110,43 @@ def exercise(folder):
             wait_for("page===0 && pages.map(p=>p.length).join()==='1,2,0'")
             js("travel(true);true")
             wait_for("page===1 && pages.map(p=>p.length).join()==='1,1,0'")
+            assert js("pageItemCounts(1)==='文本 0 · 绘迹 1'")
+            js("$('export').click();true")
+            wait_for("document.querySelectorAll('dialog[open] .exportPage').length===3")
+            js("""window.panel=document.querySelector('dialog[open].exportDialog');
+                window.cards=panel.querySelectorAll('.exportPage');
+                window.actions=panel.querySelectorAll('.choice');true""")
+            assert js("actions.length===3 && cards[1].ariaPressed==='true' && cards[0].ariaPressed==='false'")
+            js("cards[0].dispatchEvent(new MouseEvent('mouseenter'));true")
+            wait_for("panel.querySelector('.exportPeek svg')!==null")
+            assert js("""(()=>{const r=panel.querySelector('.exportPeek').getBoundingClientRect();
+                return r.width>0 && r.left>=0 && r.right<panel.getBoundingClientRect().left})()""")
+            js("cards[0].dispatchEvent(new MouseEvent('mouseleave'));$('exportAll').click();true")
+            assert js("[...cards].every(c=>c.ariaPressed==='true')")
+            assert js("""panel.querySelector('.pv-heading #exportAll svg')!==null &&
+                panel.querySelector('.pv-heading .exportCount')!==null &&
+                getComputedStyle(panel.querySelector('.exportList')).scrollbarWidth==='none' &&
+                [...actions,cards[0],$('exportAll')].every(b=>!!describeControl(b)?.[1])""")
+            js("$('exportAll').click();true")
+            for index in range(3):
+                js(f"actions[{index}].click();true")
+                wait_for("panel.open && !!panel.querySelector('.dialogWarning.visible:popover-open')")
+                assert js("document.querySelectorAll('dialog[open]').length===1")
+                js("panel.querySelector('.dialogWarning').classList.remove('visible');true")
+            js("$('exportAll').click();actions[2].click();true")
+            wait_for("panel.open && !!panel.querySelector('.dialogWarning.visible:popover-open')")
+            js("cards[2].click();actions[2].click();true")
+            wait_for("mode==='anchor' && page===0")
+            js("setOrigin(12,20);$('originConfirm').click();true")
+            wait_for("mode==='anchor' && page===1")
+            js("setOrigin(10,15);$('originConfirm').click();true")
+            wait_for("!!document.querySelector('dialog[open] #penDown')")
+            assert js("""(()=>{const r=document.querySelector('dialog[open] .reviewSubmit');
+                return Math.abs(r.getBoundingClientRect().right-r.firstChild.getBoundingClientRect().right)<1})()""")
+            js("document.querySelector('dialog[open]').close();$('export').click();true")
+            js("document.querySelectorAll('dialog[open] .choice')[2].click();true")
+            wait_for("mode!=='anchor' && !!document.querySelector('dialog[open] #penDown')")
+            js("document.querySelector('dialog[open]').close();anchors=pages.map(()=>null);render();true")
             js("""window.ctrlSave=()=>document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
                     {key:'s',code:'KeyS',ctrlKey:true,bubbles:true,cancelable:true}));
                 window.pressButton=b=>{

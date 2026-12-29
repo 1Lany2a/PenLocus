@@ -513,7 +513,7 @@ class FillItem:
 
     @staticmethod
     def validate_simulation(settings):
-        limits = {"rate": (0, 100), "strength": (0, 100),
+        limits = {"vertical": (0, 100), "rate": (0, 100), "strength": (0, 100),
                   "pair": (0, 100), "height": (25, 75), "gap": (0, 5)}
         if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct"}:
             raise PaperInkError("手写模拟参数无效")
@@ -952,7 +952,7 @@ class Document:
                     if item.variation_enabled:
                         shape_key = (item.id, item.variation_seed,
                                      item.variation_height, item.variation_width, item.variation_rotation,
-                                     item.variation_stroke, item.variation_bend,
+                                     item.variation_stroke, item.variation_bend, item.simulation.get("vertical", 0),
                                      glyph_index, glyph.char, glyph.font_key, glyph.glyph_id)
                         cached = self._native_shape_cache.get(shape_key)
                         if cached is None:
@@ -961,7 +961,7 @@ class Document:
                                 char=glyph.char, font_key=glyph.font_key, namespace=item.id,
                                 height_pct=item.variation_height, width_pct=item.variation_width,
                                 rotation_pct=item.variation_rotation, stroke_pct=item.variation_stroke,
-                                bend_pct=item.variation_bend)
+                                bend_pct=item.variation_bend, vertical_pct=item.simulation.get("vertical", 0))
                             varied_trace["glyph_source_id"] = glyph.glyph_id
                             cached = (varied_source, varied_trace)
                             self._native_shape_cache[shape_key] = cached
@@ -1393,10 +1393,10 @@ class Document:
             from .drawing import checked_drawings
             drawings = project.get("drawings_by_page")
             if not isinstance(drawings, dict) or not drawings:
-                raise PaperInkError("工程缺少绘制笔迹")
+                raise PaperInkError("工程缺少绘迹")
             for key, records in drawings.items():
                 if not key.isdecimal() or len(key) > 9 or str(int(key)) != key:
-                    raise PaperInkError("笔迹页号无效")
+                    raise PaperInkError("绘迹页号无效")
                 page = int(key)
                 doc._check_page(page)
                 doc.drawings[page] = checked_drawings(records, doc.page_sizes_mm[page-1], seen)

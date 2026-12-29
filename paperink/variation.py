@@ -47,7 +47,7 @@ def glyph_stream_seed(seed, index, char, font_key, namespace=""):
 
 def transform_glyph(strokes, *, seed, index, char, font_key, namespace="", height_pct=100.0,
                     width_pct=100.0, rotation_pct=100.0, stroke_pct=100.0,
-                    bend_pct=100.0):
+                    bend_pct=100.0, vertical_pct=0.0):
     """Return transformed native-mm strokes and a small reproducible trace.
 
     Draw order is fixed: one global hand-height/width/lean variation, then
@@ -122,6 +122,14 @@ def transform_glyph(strokes, *, seed, index, char, font_key, namespace="", heigh
         "bend": {"model": "smooth_sinusoidal_approximation_not_original_tps",
                  "component_bound_mm": _round(amp * 2.0), "coeffs": [_round(c) for c in coeffs]},
     }
+    if vertical_pct:
+        # Apply one shift per glyph after all other draws to preserve existing seeds.
+        offset = rng.uniform(-0.5, 0.5) * vertical_pct / 100
+        for stroke in bent:
+            for point in stroke:
+                point[1] += offset
+        trace["global"]["vertical_mm"] = _round(offset)
+        trace["strengths_pct"]["vertical"] = vertical_pct
     return bent, trace
 
 

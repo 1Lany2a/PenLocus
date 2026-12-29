@@ -65,7 +65,7 @@ function dirtyLabel(){
  return dirty?'未保存':''
 }
 function report(error){
- const d=dialog('未完成操作',col(el('span','',error.message),btn('知道了',()=>d.close(),true)))
+ warn(error.message,Array.from(root.querySelectorAll('dialog[open]')).at(-1))
 }
 async function perform(action){
  if(busy)return;
@@ -350,22 +350,100 @@ $('files').onclick=()=>{
    d.close();
    if(blocked(pages.flat()))return;
    if(pendingBox||cardMode)select(null);
-   const confirm=dialog('清空填写层？',col('将清除全部页面的文字、绘制笔迹和原点。',row(btn('取消',()=>confirm.close()),btn('清除',()=>{
+   const confirm=dialog('清空填写层？',col('将清除全部页面的文本、绘迹和原点。',row(btn('取消',()=>confirm.close()),btn('清除',()=>{
     confirm.close();record();pages=pages.map(()=>[]);anchors=pages.map(()=>null);
     mode='edit';more=[];pivot=selected=copy=null;render()
    },true))))
   })
  ))
 };
-$('export').onclick=()=>{
- if(!ready())return;
- if(!pages[page].some(b=>b.kind||b.text.trim())){toast('本页还没有笔迹');return}
- const d=dialog('导出第 '+(page+1)+' 页',col(
-  choice('doc','墨迹 PDF','仅保存新增笔迹，不包含底稿',()=>{
-   d.close();perform(async()=>{const name=await requestNative('pdf',payload());if(name)toast('已导出 · '+name)})
+let exportNumbers=[];
+const confirmedOrigin=i=>anchors[i]&&!anchors[i].suggested;
+async function nextOrigin(number=exportNumbers.find(n=>!confirmedOrigin(n-1))){
+ if(!number){review();return}
+ await go(number-1);
+ if(page===number-1)startAnchor(true)
+}
+$('export').onclick=async()=>{
+ if(poly&&await finishPolyline()===false)return;
+ if(pendingBox)select(null);
+ const list=ui.well(),count=el('strong',''),preview=el('div','exportPeek');
+ list.classList.add('exportList');
+ const chosen=new Set([page]);
+ const all=ib('exportAll','all','全选',()=>{
+  if(chosen.size===pages.length)chosen.clear();
+  else pages.forEach((_,i)=>chosen.add(i));
+  refresh()
+ });
+ let observer;
+ const cards=pages.map((_,i)=>{
+  const status=confirmedOrigin(i)?'已标定':anchors[i]?'待确认':'未标定';
+  const card=ui.card({
+   title:'第 '+(i+1)+' 页',
+   preview:round(pw(i))+' × '+round(ph(i))+' mm · '+pageItemCounts(i),
+   onOpen:()=>{if(chosen.has(i))chosen.delete(i);else chosen.add(i);refresh()}
+  });
+  card.classList.add('exportPage');
+  card.querySelector('.pv-card-title').append(ui.status(status));
+  card.onmouseenter=()=>{
+   preview.dataset.page=i;preview.style.aspectRatio=pw(i)+' / '+ph(i);
+   preview.classList.add('show');scheduleLayout(i);
+   const update=()=>{if(d.open&&preview.dataset.page===String(i))preview.innerHTML=svg(i)};
+   update();
+   if(!source.blank&&!source.images.has('t'+i)&&!source.images.has('p'+i))
+    raster(source,i,true).then(update).catch(()=>{});
+   observer?.disconnect();observer=new MutationObserver(update);
+   observer.observe($('pages').children[i].firstElementChild,{childList:true});
+   card.onmouseleave=()=>{observer.disconnect();preview.classList.remove('show');delete preview.dataset.page}
+  };
+  list.append(card);return card
+ });
+ function selectedNumbers(){return cards.flatMap((b,i)=>chosen.has(i)?[i+1]:[])}
+ function refresh(){
+  const numbers=selectedNumbers();
+  count.textContent='已选 '+numbers.length+' / '+pages.length+' 页';
+  const full=numbers.length===pages.length;
+  label(all,full?'取消全选':'全选');all.setAttribute('aria-pressed',String(full));
+  cards.forEach((card,i)=>card.setAttribute('aria-pressed',String(chosen.has(i))));
+ }
+ function requirePages(){
+  if(chosen.size)return true;
+  warn('请先选择要导出的页面',d);
+  return false
+ }
+ function savePdf(op){
+  if(!requirePages())return;
+  d.close();perform(async()=>{
+   const name=await requestNative(op,{...payload(),numbers:selectedNumbers()});
+   if(name)toast('已导出 · '+name)
+  })
+ }
+ const actions=col(
+  choice('doc','导出 PDF（仅笔迹）','逐页保存，不含底稿',()=>savePdf('inkPages')),
+  choice('doc','导出 PDF','底稿和笔迹静态输出，不保留交互字段及批注对象',()=>{
+   if(!requirePages())return;
+   if(selectedNumbers().length===1)return savePdf('fullPages');
+   const format=dialog('导出 PDF',col(
+    choice('doc','合并保存','按页码顺序保存为一个 PDF',()=>{format.close();savePdf('mergedPdf')}),
+    choice('doc','分开保存','每页保存为一个 PDF',()=>{format.close();savePdf('fullPages')})
+   ))
   }),
-  choice('code','G-code 校对','确认原点，回放笔迹并保存 GRBL 指令',()=>{d.close();startAnchor(true)})
- ))
+  choice('code','导出 G-code','确认原点，校对后逐页保存',()=>{
+   if(!requirePages())return;
+   exportNumbers=selectedNumbers();
+   const empty=exportNumbers.filter(n=>!pages[n-1].some(b=>b.kind||b.text.trim()));
+   if(empty.length){report(new Error('以下页面没有笔迹，无法生成 G-code · '+empty.join(', ')));return}
+   d.close();nextOrigin()
+  })
+ );
+ const d=dialog('导出',el('div','exportGrid',list,actions));
+ const header=d.querySelector('.pv-heading');
+ count.className='exportCount pv-muted';
+ header.querySelector('h2').after(count,all);
+ d.append(preview);
+ d.addEventListener('close',()=>observer?.disconnect());
+ d.classList.add('exportDialog');refresh();
+ cards[page].scrollIntoView({block:'nearest'})
 };
 function applyExportDefaults(){
  options.return_to_start=settings.back;
@@ -393,32 +471,34 @@ function review(useDefaults=true){
  const duration=dimension('停留时间',options.dot_dwell_ms??50,10,5000,()=>{},'ms','dwell');
  duration.hidden=!dot.checked;dot.onchange=()=>duration.hidden=!dot.checked;
  const check=el('label','check',dot,'单点停留');check.id='dotCheck';
- const a=anchors[page];
+ const origins=el('div','exportList',...exportNumbers.map(n=>{
+  const a=anchors[n-1];
+  return ui.well(row('第 '+n+' 页',el('strong','',a.x+' , '+a.y+' mm'),btn('重新标定',()=>{d.close();nextOrigin(n)})))
+ }));
  const d=dialog('G-code 校对',col(
-  row('第 '+(page+1)+' 页',ui.status('仅生成文件')),
-  ui.well(row('书写原点',el('strong','',a.x+' , '+a.y+' mm'))),
+  row('书写原点',ui.status('仅生成文件')),origins,
   z,el('label','check',snake,'弓形书写（逐行交替方向）'),
   el('label','check',back,'完成后抬笔回到起点'),check,duration,
   el('span','pv-muted','抬笔 Z0，向右为 X 正向、向下为 Y 正向。请核实机器行程和笔轴设置。'),
-  row(btn('重新标定',()=>{d.close();startAnchor(true)}),btn('生成并校对',()=>{
+  el('div','reviewSubmit',btn('生成并校对',()=>{
    options={pen_down_mm:$('penDown').valueAsNumber,return_to_start:back.checked,dot_dwell_ms:dot.checked?$('dwell').valueAsNumber:null};
    if(snake.checked)options.serpentine=true;
    d.close();sync();perform(async()=>{
-    const result=await requestNative('review',payload());
+    const result=await requestNative('batchReview',{...payload(),numbers:exportNumbers});
     showReview(result)
    })
   },true))
  ))
 }
-function showReview(result){
+function showReview(reports){
  const d=dialog('虚拟回放通过',col(
-  ui.well(row('第 '+(page+1)+' 页',result.strokes+' 笔 · '+result.points+' 点'),
+  el('div','exportList',...reports.map(result=>ui.well(row('第 '+result.page+' 页',result.strokes+' 笔 · '+result.points+' 点'),
    row('书写顺序',options.serpentine?'弓形书写':'常规书写'),row('进给速度',result.feed+' mm/min'),row('落笔 Z',options.pen_down_mm+' mm'),
-   row('单点笔画',result.dots+' 笔'),row('终点 XY',result.end.join(' , ')+' mm')),
+   row('单点笔画',result.dots+' 笔'),row('终点 XY',result.end.join(' , ')+' mm')))),
   el('span','pv-muted','已逐笔核对指令。未连接设备，未测量实际行程或笔压。'),
   row(btn('返回设置',()=>{d.close();review(false)}),btn('保存 G-code',()=>{
    d.close();perform(async()=>{
-    const name=await requestNative('gcode',payload());
+    const name=await requestNative('batchGcode',{...payload(),numbers:exportNumbers});
     if(name)toast('已保存 · '+name+' · 未发送至设备')
    })
   },true))

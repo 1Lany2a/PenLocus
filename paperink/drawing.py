@@ -39,40 +39,40 @@ def pattern_options(values, *, stored=False):
 
 def checked_drawings(records, size, seen):
     if not isinstance(records, list) or len(records) > MAX_ITEMS:
-        raise PaperInkError("每页最多 5000 道绘制笔迹")
+        raise PaperInkError("每页最多 5000 道绘迹")
     items = []
     count = originals = 0
     for b in records:
         if not isinstance(b, dict) or b.get("kind") not in KINDS:
-            raise PaperInkError("笔迹类型无效")
+            raise PaperInkError("绘迹类型无效")
         key = b.get("id")
         if type(key) is not int or not 1 <= key < 2**53-1 or f"fill-{key:03d}" in seen:
-            raise PaperInkError("笔迹编号重复或无效")
+            raise PaperInkError("绘迹编号重复或无效")
         seen.add(f"fill-{key:03d}")
         locked, dashed = b.get("locked", False), b.get("dashed", False)
         if type(locked) is not bool or type(dashed) is not bool:
-            raise PaperInkError("笔迹属性无效")
-        x, y = (round(_finite(b.get(k), "笔迹位置"), 3) for k in ("x", "y"))
+            raise PaperInkError("绘迹属性无效")
+        x, y = (round(_finite(b.get(k), "绘迹位置"), 3) for k in ("x", "y"))
         paths = b.get("paths")
         if not isinstance(paths, list) or not paths:
-            raise PaperInkError("笔迹缺少路径")
+            raise PaperInkError("绘迹缺少路径")
         lines = []
         w = h = 0
         for path in paths:
             if not isinstance(path, list) or not path:
-                raise PaperInkError("笔迹路径为空")
+                raise PaperInkError("绘迹路径为空")
             count += len(path)
             if count > MAX_POINTS:
-                raise PaperInkError("每页绘制笔迹最多 15 万个坐标点")
+                raise PaperInkError("每页绘迹最多 15 万个坐标点")
             line = []
             for point in path:
                 if not isinstance(point, list) or len(point) != 2:
-                    raise PaperInkError("笔迹坐标格式错误")
-                u, v = (round(_finite(n, "笔迹坐标"), 3) for n in point)
+                    raise PaperInkError("绘迹坐标格式错误")
+                u, v = (round(_finite(n, "绘迹坐标"), 3) for n in point)
                 if min(x, y, u, v) < 0 or x+u > size[0]+.00051 or y+v > size[1]+.00051:
-                    raise PaperInkError("绘制笔迹超出纸张范围")
+                    raise PaperInkError("绘迹超出纸张范围")
                 if line and line[-1] == [u, v]:
-                    raise PaperInkError("笔迹包含重复的相邻点")
+                    raise PaperInkError("绘迹包含重复的相邻点")
                 w, h = max(w, u), max(h, v)
                 line.append([u, v])
             lines.append(line)
@@ -431,7 +431,7 @@ def read_strokes(path):
             a, b = target("X", x), target("Y", y)
             if motion == 0:
                 if z:
-                    raise PaperInkError(f"第 {n} 行在落笔时快速移动，无法判断笔迹")
+                    raise PaperInkError(f"第 {n} 行在落笔时快速移动，无法判断绘迹")
                 active = None
             elif (z or not has_z) and vertex(a, b) != vertex(x, y):
                 if active is None:

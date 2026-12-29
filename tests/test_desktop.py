@@ -16,6 +16,124 @@ from paperink.replay import replay_grbl
 
 
 class DesktopTests(TestCase):
+    def test_composite_visual_alignment(self):
+        path = self.root / "source.pdf"
+        with pymupdf.open() as pdf:
+            for i, angle in enumerate((0, 90, 180, 270, 0, 0, 90)):
+                page = pdf.new_page(width=400, height=600)
+                if i != 5:
+                    page.draw_rect((50, 80, 110, 140), color=None, fill=(1, 0, 0))
+                    page.draw_rect((300, 430, 320, 450), color=None, fill=(0, 0, 1))
+                    page.insert_text((60, 60), "FORM")
+                if i in (4, 6):
+                    field = pymupdf.Widget()
+                    field.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+                    field.field_name = f"name{i}"
+                    field.field_value = "VISIBLE FORM VALUE"
+                    field.rect = pymupdf.Rect(60, 200, 330, 240)
+                    page.add_widget(field)
+                if i >= 4:
+                    page.add_freetext_annot((60, 300, 340, 350), "VISIBLE ANNOTATION")
+                page.set_cropbox((25, 40, 375, 560))
+                page.set_rotation(angle)
+            pdf.save(path)
+        raw = path.read_bytes()
+        self.session.pick = lambda ext, name=None: path
+        state = self.session.execute("import", {})
+        state.update(page=1, numbers=list(range(1, 8)))
+        state["sizes"][6][0] *= 2
+        self.session.pick = lambda ext, name=None: self.root / name if name else self.root
+        self.session.execute("mergedPdf", state)
+        self.session.execute("fullPages", state)
+        with pymupdf.open(path) as src, pymupdf.open(self.root / "PenLocus.pdf") as merged:
+            for i, page in enumerate(src):
+                matrix = pymupdf.Matrix(2 if i == 6 else 1, 1)
+                expected = page.get_pixmap(matrix=matrix)
+                with pymupdf.open(self.root / f"PenLocus-{i+1}.pdf") as single:
+                    for result in (single[0], merged[i]):
+                        self.assertEqual(result.rect, page.rect * matrix)
+                        self.assertEqual(result.get_pixmap().digest, expected.digest, i)
+                        self.assertFalse(result.get_images())
+                        if i >= 4:
+                            self.assertIn("VISIBLE ANNOTATION", result.get_text())
+                        if i in (4, 6):
+                            self.assertIn("VISIBLE FORM VALUE", result.get_text())
+        # The 90 degree page's visible red square occupies (420,25)-(480,85).
+        state.update(numbers=[2])
+        state["pages"][1].append(dict(id=1, kind="line", x=155, y=20, paths=[[[0, 0], [8, 0]]]))
+        self.session.pick = lambda *args: self.root / "marked.pdf"
+        self.session.execute("mergedPdf", state)
+        with pymupdf.open(self.root / "marked.pdf") as marked:
+            pixels = marked[0].get_pixmap(matrix=pymupdf.Matrix(2, 2))
+            self.assertEqual(pixels.pixel(900, 100), (255, 0, 0))
+            self.assertLess(pixels.pixel(900, 113)[0], 80)
+        self.assertEqual(path.read_bytes(), raw)
+
+    def test_dynamic_form_stops_before_writing(self):
+        path = self.root / "dynamic.pdf"
+        with pymupdf.open() as pdf:
+            pdf.new_page()
+            pdf.xref_set_key(pdf.pdf_catalog(), "AcroForm", "<< /XFA [] >>")
+            pdf.save(path)
+        self.session.pick = lambda *args: path
+        state = self.session.execute("import", {})
+        state.update(page=1, numbers=[1])
+        self.session.pick = lambda *args: self.fail("Unexpected output dialog")
+        for action in ("mergedPdf", "fullPages"):
+            with self.assertRaisesRegex(core.PaperInkError, "XFA"):
+                self.session.execute(action, state)
+
+    def test_export_selection(self):
+        with pymupdf.open() as source:
+            for width in (400, 420, 450):
+                source.new_page(width=width, height=600).insert_text((25, 25), str(width))
+            source.save(self.root / "input.pdf")
+        self.session.pick = lambda ext, name=None: self.root / "input.pdf"
+        state = self.session.execute("import", {})
+        state.update(page=2, numbers=[1, 3])
+        for n in state["numbers"]:
+            state["pages"][n-1].append(dict(self.block, id=n, w=100))
+            state["anchors"][n-1] = dict(x=10, y=12)
+        self.session.pick = lambda ext, name=None: self.root / name if name else self.root
+        run = lambda op: self.session.execute(op, state)
+        with pymupdf.open(self.root / run("mergedPdf")) as result:
+            self.assertEqual([p.get_text().strip() for p in result], ["400", "450"])
+            self.assertTrue(all(p.get_drawings() for p in result))
+        run("inkPages")
+        with pymupdf.open(self.root / "PenLocus-1.pdf") as ink:
+            self.assertFalse(ink[0].get_text())
+        with self.assertRaises(core.PaperInkError):
+            run("fullPages")
+        self.assertFalse((self.root / "PenLocus-2.pdf").exists())
+        state["anchors"][0]["suggested"] = True
+        with self.assertRaises(core.PaperInkError):
+            run("batchReview")
+        del state["anchors"][0]["suggested"]
+        self.assertEqual([r["page"] for r in run("batchReview")], [1, 3])
+        state["numbers"] = [3]
+        with self.assertRaises(core.PaperInkError):
+            run("batchGcode")
+        state["numbers"] = [1, 3]
+        run("batchGcode")
+        self.assertEqual(len(list(self.root.glob("*.gcode"))), 2)
+
+    def test_vertical_shift(self):
+        self.block.update(random=True)
+        doc = self.session.snapshot(self.state)
+        before = doc._layout(doc.fills(1)[0])
+        self.block["simulation"] = {"vertical": 80}
+        doc = self.session.snapshot(self.state)
+        after = doc._layout(doc.fills(1)[0])
+        offsets = []
+        for a, b in zip(before["placements"], after["placements"]):
+            delta = {round(q[1] - p[1], 4) for s, t in zip(a["strokes_mm"], b["strokes_mm"])
+                     for p, q in zip(s, t)}
+            self.assertEqual(len(delta), 1)
+            offsets.append(delta.pop())
+        self.assertGreater(len(set(offsets)), 1)
+        self.call("save")
+        self.assertEqual(self.call("open")["pages"][0][0]["simulation"]["vertical"], 80)
+
     def test_native_filters(self):
         from types import SimpleNamespace
         import sys

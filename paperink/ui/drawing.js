@@ -2,7 +2,7 @@
 
 // Paths are immutable local millimetres. Moving or copying a stroke only changes its offset.
 let drawing=false,brush='pen',dashed=false,grid=true,spacing=5;
-const shapeNames={pick:'选择',pen:'自由笔',eraser:'橡皮',polyline:'折线',line:'直线',rect:'矩形',ellipse:'椭圆',triangle:'三角形',arrow:'箭头',gcode:'导入笔迹'};
+const shapeNames={pick:'选择',pen:'自由笔',eraser:'橡皮',polyline:'折线',line:'直线',rect:'矩形',ellipse:'椭圆',triangle:'三角形',arrow:'箭头',gcode:'导入绘迹'};
 Object.assign(paths,{
  all:'M4 4h16v16H4Z M7 12l4 4 6-8',
  eraser:'M3 14 14 3l7 7-10 10H9ZM8 9l7 7M10 20h11',
@@ -29,7 +29,7 @@ function drawingCount(items){
 }
 function fitsPage(items){
  const {strokes,points}=drawingCount(items);
- if(strokes>5000||points>150000){warn('每页最多 5000 道绘制笔迹、15 万个坐标点');return false}
+ if(strokes>5000||points>150000){warn('每页最多 5000 道绘迹、15 万个坐标点');return false}
  if(items.length-strokes>150){warn('每页最多 150 个书写区');return false}
  return true
 }
@@ -479,7 +479,7 @@ function drawUp(d,e){
 }
 function commitStroke(kind,lines){
  if(lines.some(line=>line.some(([x,y])=>x<0||y<0||x>pw()+.0005||y>ph()+.0005))){
-  warn('绘制笔迹超出纸张范围');return
+  warn('绘迹超出纸张范围');return
  }
  const item=strokeItem(kind,lines);
  if(filled&&closedShapes.includes(kind)){
@@ -518,10 +518,10 @@ async function importGcode(){
    for(const b of items){b.x=round(b.x+Number(x.control.value));b.y=round(b.y+Number(y.control.value))}
    d.close();discardPending();record();setCardMode(false);mode='edit';drawing=true;brush='pick';
    pages[page].push(...items);selected=pivot=items[0].id;more=items.slice(1).map(b=>b.id);
-   render();animateNewCards(items);toast('已导入 '+items.length+' 道笔迹，可拖动调整位置')
+   render();animateNewCards(items);toast('已导入 '+items.length+' 道绘迹，可拖动调整位置')
   },true);
   const d=dialog('导入 G-code',col(row(ui.status(items.length+' 笔'),el('span','',width+' × '+height+' mm')),preview,
-   el('span','pv-muted',(placed?'已对齐本页原点。':'轨迹已居中。')+'文件零点相对纸张左上角，X 向右、Y 向下。仅添加笔迹，原点不变。'),
+   el('span','pv-muted',(placed?'已对齐本页原点。':'轨迹已居中。')+'文件零点相对纸张左上角，X 向右、Y 向下。仅添加绘迹，原点不变。'),
    el('div','fields',x,y),row(btn('取消',()=>d.close()),ok)))
  })
 }

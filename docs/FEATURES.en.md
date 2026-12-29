@@ -80,10 +80,12 @@ Text comes first, followed by drawings in creation order. Alternating rows rever
 
 ## Export and first run
 
-**Ink-only PDF** exports new strokes at the current page size without the background, grid, selection frames or origin. It requires no calibration.
+**Ink-only PDF** exports text and drawings separately for each selected page at its original size without the background, grid, selection frames or origin. It requires no calibration.
+
+**Export PDF** includes the background and ink in individual files or one PDF in page order. **Export G-code** prompts only for unconfirmed origins and saves one verified file per page.
 
 1. Print at actual size. Align and secure the sheet. Pick a landmark visible on both the PDF and the print. Fine-tune with the magnifier, coordinates or arrow controls. One point compensates for translation only. Check rotation and print scale separately.
-2. Review the pen-down Z distance (0.01–12 mm), alternating rows, return move and dot dwell (10–5000 ms). Isolated dots require dwell. Generate and verify, inspect stroke counts, end position, feed and replay results, then save the current page.
+2. Review the pen-down Z distance (0.01–12 mm), alternating rows, return move and dot dwell (10–5000 ms). Isolated dots require dwell. Generate and verify, inspect stroke counts, end position, feed and replay results, then save the selected pages.
 3. In the controller, check positive X to the right, positive Y down the sheet, Z0 raised and positive Z toward the paper. For a 3 mm pen-down setting, hold the tip 3 mm above the same landmark and set work zero. Check travel including the return move, dry-run clear of the sheet and test on scrap paper. PenLocus never connects to the machine.
 
 ## Settings and automation
