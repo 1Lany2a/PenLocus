@@ -83,6 +83,11 @@ def preferred_font_asset(project_root: Path | str | None = None) -> Path:
     return FONTS_DEFAULT
 
 
+def is_spacing(char):
+    """Spacing characters affect layout, never font coverage."""
+    return char.isspace() or char in ("\u200b", "\ufeff")
+
+
 class PaperInkError(ValueError):
     """An explicit refusal with a user-readable reason."""
 
@@ -550,7 +555,7 @@ class FillItem:
         requests = {}
         pos = 0
         for char in self.text:
-            if char not in " \t\r\n":
+            if not is_spacing(char):
                 key = self.runs.get(str(pos), {}).get("font", self.font_key)
                 requests.setdefault(key, set()).add(char)
             pos += 2 if ord(char) > 0xffff else 1
@@ -872,7 +877,9 @@ class Document:
 
     def _layout_item(self, item: FillItem):
         if item.layout_state in ("valid", "overflow", "missing") and item.layout is not None and item.layout_sha256:
-            if digest_obj(item.layout) == item.layout_sha256:
+            # Older projects can have a cached false missing-glyph result for spaces.
+            stale = item.layout_state == "missing" and any(isinstance(c, str) and is_spacing(c) for c in item.layout.get("missing", []))
+            if not stale and digest_obj(item.layout) == item.layout_sha256:
                 return
             item.layout = None
             item.layout_state = "unplanned"
@@ -881,7 +888,7 @@ class Document:
             return
         if item.font_key is None or item.font_key not in self.catalog.fonts:
             item.layout_state, item.layout_sha256 = "missing", ""
-            item.layout = {"error": "没有选择可用的手写字体", "missing": sorted(set(item.text) - {" ", "\n", "\t"})}
+            item.layout = {"error": "没有选择可用的手写字体", "missing": sorted(c for c in set(item.text) if not is_spacing(c))}
             return
         problems = self._layout(item)
         item.layout = problems
@@ -947,8 +954,14 @@ class Document:
                 style = item.runs.get(str(pos), {})
                 scale = style.get("size", item.font_size_mm) / 6.85
                 spacing = style.get("gap", item.letter_spacing_mm)
-                if ch in (" ", "\t"):
-                    advance = 1.65 * scale * (2 if ch == "\t" else 1)
+                if is_spacing(ch):
+                    # Keep full-width paragraph indents and the editor's UTF-16 offsets.
+                    if ch in ("\u3000", "\u2003"):
+                        advance = 6.85 * scale
+                    elif ch in ("\u200b", "\ufeff"):
+                        advance = 0
+                    else:
+                        advance = 1.65 * scale * (2 if ch == "\t" else 1)
                     glyph = None
                 else:
                     key = style.get("font", item.font_key)
@@ -975,7 +988,7 @@ class Document:
                             count, total = 2, pair_width
                     shift = total + gap
                     total += shift
-                if used and used + before + total > limit and ch not in (" ", "\t"):
+                if used and used + before + total > limit and not is_spacing(ch):
                     placed_rows.append((row, used, start, pos, fmt))
                     row, used, start, before = [], 0.0, pos, 0
                 if shift:
@@ -1006,13 +1019,19 @@ class Document:
                               "top": y - top, "y": y + tallest * 6.85, "h": tallest * 6.85,
                               "chars": [{"i": i, "x": dx, "w": width}
                                         for _, i, _, _, dx, width, _ in row]})
+                if missing:
+                    # Report actual unresolved occurrences, including repeated characters.
+                    # A run may cover a glyph that another font on this same line lacks.
+                    for cell, (char, _, glyph, *_) in zip(lines[-1]["chars"], row, strict=True):
+                        if glyph is None and not is_spacing(char):
+                            cell["missing"] = True
             if y + 7.9 * tallest > top + h + POSITION_TOLERANCE_MM:
                 overflow = True
-                content.append({"kind": "unplaced_line", "text": "".join(t[0] for t in row if t[0] not in (" ", "\t"))})
+                content.append({"kind": "unplaced_line", "text": "".join(t[0] for t in row if not is_spacing(t[0]))})
             else:
                 pending = None
                 for ch, pos, glyph, s, dx, width, spacing in row:
-                    if ch in (" ", "\t"):
+                    if is_spacing(ch):
                         continue
                     x = origin + dx
                     if pos in marks:

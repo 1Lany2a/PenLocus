@@ -89,6 +89,14 @@ const buttonNotes={
  '写后回程':['写后回程','选择书写完成后是否抬笔返回起点。']
 };
 function describeControl(t){
+ if(t.matches('.missingGlyph')){
+  const b=pages[page].find(item=>item.id===Number(t.dataset.box));
+  const pos=Number(t.dataset.pos);
+  if(!b||pos>=b.text.length)return;
+  const c=String.fromCodePoint(b.text.codePointAt(pos));
+  const title=(localeUI.english()?'Missing glyph':'缺字')+' · '+(hiddenGlyph(c)?'':c+' ')+glyphCode(c);
+  return [title,localeUI.translate(missingLocation(b,pos))]
+ }
  let note=controlNote(t);
  if(!note)return;
  if(localeUI.english()){
@@ -121,7 +129,7 @@ function controlNote(t){
  if(t.matches('[id^=fallback][role=option]')){
   if(text==='自动')return [text,'从这里开始重新自动匹配补充字体，保留左侧选择。'];
   if(text==='移除补充字体')return [text,'移除此项及右侧的补充字体，保留左侧选择。'];
-  return ['选择补充字体','只补齐左侧字体缺少的字符，优先使用靠左的字体。']
+  return ['选择补充字体','悬停预览补充字形，点击应用，关闭列表恢复原样。']
  }
  if(t.matches('.fallbackPicker'))return ['补充字体','从左到右补齐缺字，已能显示的字符保持原字体。'];
  if(id==='fallbackLimit')return ['补充上限','限制每个书写区新增匹配的补充字体总数，不含主字体。已保存或指定的字体会保留。'];
@@ -268,6 +276,24 @@ function mountButtonHelp(){
  // Return the shared tip before dialog cleanup strips IDs from descendants.
  root.addEventListener('close',e=>{
   if(e.target.contains(tip)){hide();root.append(tip)}
+ },true);
+ // The transparent text-editing surface owns pointer events above the SVG.
+ inkLayer.addEventListener('pointermove',e=>{
+  if(!settings.hints||e.buttons||e.pointerType==='touch'||drag)return;
+  let marker;
+  if(e.target.matches('.hit.bad')){
+   const id=Number(e.target.dataset.id),b=pages[page].find(item=>item.id===id);
+   const data=b&&(fontTrial.get(b)||currentInk(b));
+   if(data?.missing?.length){
+    const p=point(e);
+    const line=data.lines.find(l=>p.y>=l.y-l.h&&p.y<=l.y);
+    const cell=line?.chars.find(c=>c.missing&&p.x>=line.x+c.x&&p.x<line.x+c.x+c.w&&p.y>=line.y-c.w);
+    if(cell)marker=inkLayer.querySelector('.missingGlyph[data-box="'+id+'"][data-pos="'+cell.i+'"]')
+   }
+  }
+  if(current===marker)return;
+  if(current?.matches('.missingGlyph'))hide();
+  if(marker){hide();current=marker;job=setTimeout(()=>show(marker),320)}
  },true);
  root.addEventListener('pointerover',enter,true);
  root.addEventListener('focusin',enter,true);
