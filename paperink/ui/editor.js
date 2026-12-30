@@ -310,6 +310,15 @@ function cursorAt(b,p){
  let l=lines.reduce((best,l)=>Math.abs(l.y-l.h/2-p.y)<Math.abs(best.y-best.h/2-p.y)?l:best);
  return nearest(l,p.x)
 }
+function missingMarker(b,line,cell){
+ const char=String.fromCodePoint(b.text.codePointAt(cell.i));
+ const code=hiddenGlyph(char)?0x25a1:char.codePointAt(0);
+ const x=line.x+cell.x,h=Math.min(line.h,cell.w),y=line.y-h;
+ // Only numeric references enter SVG markup, even for missing XML punctuation.
+ return '<g class="missingGlyph" data-box="'+b.id+'" data-pos="'+cell.i+'">'+
+  '<rect x="'+x+'" y="'+y+'" width="'+cell.w+'" height="'+h+'" rx="'+h*.14+'" fill="#ffdedb" stroke="#bb4039" stroke-width=".18"/>'+
+  '<text x="'+(x+cell.w/2)+'" y="'+(y+h*.81)+'" font-size="'+h*.82+'" text-anchor="middle" fill="#a32321">&#'+code+';</text></g>'
+}
 function ink(b,active=false){
  if(b.kind)return strokeSVG(b,active);
  const trial=active&&mode==='edit'?fontTrial.get(b):undefined;
@@ -320,7 +329,9 @@ function ink(b,active=false){
    let x=xOf(l,range.a),end=xOf(l,range.b);
    bg+='<rect x="'+x+'" y="'+(l.y-l.h)+'" width="'+Math.max(.4,end-x)+'" height="'+(l.h+1.2)+'" fill="#aacdf7" opacity=".8"/>'
   }
-
+  if(active&&mode==='edit'&&overflow){
+   for(const cell of l.chars)if(cell.missing)bg+=missingMarker(b,l,cell)
+  }
  }
  out=drawInk(b,trial);
  if(isActive&&editID===b.id&&!scoped()&&!overflow){
@@ -622,19 +633,24 @@ function tryFont(index){
  const item=fontList.children[index];
  item.classList.add('trial');fontList.setAttribute('aria-activedescendant',item.id);
  if(unchanged)return;
- const version=trialVersion;
+ previewFontChange(blocks=>applyFormat(blocks,{font:index}))
+}
+function previewFontChange(apply){
+ const version=trialVersion,ctx=source,i=page,policy=fontRevision();
+ const originals=group().filter(b=>b.text.trim()),keys=originals.map(inkKey);
+ if(!originals.length)return;
+ const current=()=>version===trialVersion&&source===ctx&&i===page&&policy===fontRevision()&&
+  originals.every((b,n)=>group().includes(b)&&inkKey(b)===keys[n]);
  trialTimer=setTimeout(async()=>{
   // The desktop layout worker is serial. Skip obsolete hovers before queuing more work.
   if(trialRequest)await trialRequest.catch(()=>{});
-  if(version!==trialVersion)return;
-  const originals=group().filter(b=>b.text.trim());
-  if(!originals.length)return;
+  if(!current())return;
   const blocks=structuredClone(originals);
-  applyFormat(blocks,{font:index});
+  apply(blocks);
   try{
    trialRequest=requestNative('layout',{version:source.version,page:page+1,size:sizes[page],blocks});
    const results=await trialRequest;
-   if(version!==trialVersion)return;
+   if(!current())return;
    originals.forEach((b,i)=>fontTrial.set(b,{...results[i],x:b.x,y:b.y}));
    redrawFontTrial()
   }catch(error){
@@ -666,7 +682,7 @@ function toggleFontList(){
  }));
  openOptions(trigger,fontList,value??0)
 }
-function optionPicker(id,title,entries,value,change,listId=id+'Options'){
+function optionPicker(id,title,entries,value,change,listId=id+'Options',preview=null){
  const trigger=btn('',toggle);
  trigger.className='pv-select';trigger.id=id;
  trigger.append(el('span','clip'),icon('down'));
@@ -680,9 +696,12 @@ function optionPicker(id,title,entries,value,change,listId=id+'Options'){
   active=clamp(i,0,entries.length-1);
   list.querySelector('.trial')?.classList.remove('trial');
   const item=list.children[active];item.classList.add('trial');
-  list.setAttribute('aria-activedescendant',item.id)
+  list.setAttribute('aria-activedescendant',item.id);
+  preview?.(entries[active][0])
  }
+ if(preview)list.onpointerleave=()=>clearFontTrial();
  function close(focus=false){
+  if(preview)clearFontTrial();
   events?.abort();
   trigger.setAttribute('aria-expanded','false');
   revealOptions(list,false,()=>{
@@ -941,14 +960,24 @@ function syncFontChain(block){
   const entries=indices.map(i=>[i,fonts[i]]);
   if(fallbacks[slot]===undefined)entries.unshift([-1,'选择补充字体']);
   else entries.push([-1,settings.autoFallback?'自动':'移除补充字体']);
-  const picker=optionPicker('fallback'+slot,'补充字体',entries,fallbacks[slot]??-1,value=>{
+  const choice=value=>{
+   if(value<0)return fallbacks.slice(0,slot);
    const next=fallbacks.slice();
-   if(+value<0){
-    if(next[slot]!==undefined)batch(()=>({fallbacks:next.slice(0,slot)}));
-    return
-   }
-   next[slot]=+value;
-   batch(()=>({fallbacks:[...new Set(next)]}))
+   next[slot]=value;
+   return [...new Set(next)]
+  };
+  const current=fallbacks[slot]??-1;
+  const picker=optionPicker('fallback'+slot,'补充字体',entries,current,value=>{
+   if(+value<0&&current<0)return;
+   const next=choice(+value);
+   if(group().some(b=>JSON.stringify(b.fallbacks||[])!==JSON.stringify(next)))
+    batch(()=>({fallbacks:next.slice()}))
+  },'fallback'+slot+'Options',value=>{
+   const unchanged=value===current&&group().length===1;
+   clearFontTrial(unchanged);
+   if(!unchanged)previewFontChange(blocks=>{
+    for(const block of blocks)block.fallbacks=choice(value)
+   })
   });
   picker.classList.add('fallbackPicker');
   picker.disabled=items.some(b=>b.locked);

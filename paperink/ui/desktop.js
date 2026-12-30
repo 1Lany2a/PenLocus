@@ -224,6 +224,12 @@ function layout(b,current=currentInk(b)){
  const h=b.size;
  return {lines:[{a:0,z:b.text.length,chars:[],w:0,h,top:0,x:b.x+.5,y:b.y+h+.5}],overflow:!!current?.error}
 }
+function missingLocation(b,pos){
+ const before=b.text.slice(0,pos).split('\n');
+ return fonts[b.runs?.[pos]?.font??b.font]+' · 第 '+before.length+' 段第 '+(Array.from(before.at(-1)).length+1)+' 字'
+}
+const hiddenGlyph=c=>/[\p{C}\p{Z}\p{M}]/u.test(c);
+const glyphCode=c=>'U+'+c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0');
 function problemText(b){
  const data=b&&currentInk(b);
  if(data?.error)return data.error;
@@ -231,7 +237,17 @@ function problemText(b){
   const used=data.fallbacks.length;
   const reason=used>=settings.fallbackLimit?'补充字体已达上限':
    !settings.autoFallback&&data.menus.length>used?'已关闭自动补充，请手动选择补充字体':'暂无可用的补充字体';
-  return reason+' · 缺字 · '+data.missing.slice(0,15).join(' ')
+  let pos;
+  for(const line of data.lines){
+   pos=line.chars.find(c=>c.missing)?.i;
+   if(pos!==undefined)break
+  }
+  const first=pos===undefined?data.missing[0]:String.fromCodePoint(b.text.codePointAt(pos));
+  const show=c=>hiddenGlyph(c)?glyphCode(c):c;
+  const chars=[first,...data.missing.filter(c=>c!==first)];
+  const label=chars.slice(0,15).map(show).join(' ')+(chars.length>15?' …':'');
+  if(pos===undefined)return reason+' · 缺字 · '+label;
+  return reason+' · 缺字 · '+label+' · '+missingLocation(b,pos)
  }
  return '文字超出区域，请扩大选框或减小字体'
 }

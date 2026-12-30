@@ -51,6 +51,7 @@ class AgentTests(unittest.TestCase):
 
     def test_invalid_layout_can_be_repaired(self):
         self.assertEqual(self.call("list_fonts")["fonts"][0]["count"], 4)
+        self.assertEqual(self.call("check_glyphs", text="\u3000\u3000一\u00a0甲")["missing"], ["甲"])
         self.assertEqual(self.call("check_glyphs", text="一甲")["missing"], ["甲"])
         for idx, change in enumerate((dict(text="甲"), dict(height_mm=1))):
             new = f"wrong{idx}.plx"

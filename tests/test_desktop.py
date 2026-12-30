@@ -26,6 +26,42 @@ def add_test_fonts(catalog):
 
 
 class DesktopTests(TestCase):
+    def test_zero_width_tracking(self):
+        self.block.update(text="一二", gap=1.5, w=18)
+        original = self.layout()
+        self.block.update(text="\ufeff一\u200b\ufeff二\u200b", runs={"2": {"gap": 5, "size": 12}})
+        result = self.layout()
+        self.assertEqual(result["path"], original["path"])
+        self.assertEqual(len(result["lines"]), 1)
+        self.assertEqual(result["lines"][0]["w"], original["lines"][0]["w"])
+        self.assertEqual(result["lines"][0]["z"], 6)
+
+    def test_fullwidth_indents_and_missing_positions(self):
+        self.block["text"] = "一\n\u3000\u3000二\u00a0三\u200b十"
+        result = self.layout()
+        self.assertEqual(result["missing"], [])
+        self.assertEqual(result["fallbacks"], [])
+        self.assertEqual(result["menus"], [])
+        row = result["lines"][1]
+        self.assertAlmostEqual(row["chars"][2]["x"], 13.7)
+        self.assertEqual(row["chars"][2]["i"], 4)
+        self.assertEqual(row["chars"][5]["w"], 0)
+        self.block["text"] += "雪"
+        result = self.layout()
+        self.assertEqual(result["missing"], ["雪"])
+        self.assertEqual([c["i"] for c in result["lines"][1]["chars"] if c.get("missing")], [9])
+
+    def test_missing_cells_respect_local_fonts_and_utf16_offsets(self):
+        add_test_fonts(self.catalog)
+        self.state.update(self.session.execute("blank", {}))
+        self.state["fontPolicy"] = dict(auto=False, limit=3)
+        self.block.update(text="A😀AA", runs={"3": {"font": 1}})
+        result = self.layout()
+        self.assertEqual([c["i"] for c in result["lines"][0]["chars"] if c.get("missing")], [0, 1, 4])
+        self.block["fallbacks"] = [1]
+        result = self.layout()
+        self.assertEqual([c["i"] for c in result["lines"][0]["chars"] if c.get("missing")], [1])
+
     def test_font_fallback_order_limit_and_persistence(self):
         add_test_fonts(self.catalog)
         self.state = dict(self.session.execute("blank", {}), page=1)
