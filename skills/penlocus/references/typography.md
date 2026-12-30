@@ -22,8 +22,8 @@ add_block 与 update_block 使用相同的手写参数。仅传需要改动的�
 
 | 需求 | 参数 |
 | --- | --- |
-| 随机笔迹 | random_handwriting 开关，random_strength 总强度。variation_height、variation_width、variation_rotation、variation_stroke、variation_bend 分别控制字高、字宽、倾斜、偏移和弯曲，均为 0 至 100，单项优先。 |
-| 随机涂改 | random_correction 默认关闭。correction_rate 为频率，correction_strength 为涂改强度，pair_chance 为连续涂改两个字的概率，均为 0 至 100。strike_height 为划线位置，范围 25 至 75，默认 50 居中。rewrite_gap_mm 为重写间隔，范围 0 至 5 mm。 |
+| 随机笔迹 | random_handwriting 开关，random_strength 总强度也联动上下浮动，显式指定的 vertical_shift 优先。variation_height、variation_width、variation_rotation、variation_stroke、variation_bend 分别控制字高、字宽、倾斜、偏移和弯曲，均为 0 至 100，单项优先。 |
+| 随机涂改 | random_correction 默认关闭。单字随机半写或写形近错字，双字写错一字或调换顺序，划掉后重写原文。correction_rate 为频率，correction_strength 为涂改强度，pair_chance 为双字涂改占比，swap_chance 为双字中写反顺序的概率（默认 30%），均为 0 至 100。strike_height 为划线位置，范围 25 至 75，默认 50 居中。rewrite_gap_mm 为重写间隔，范围 0 至 5 mm。 |
 | 换一组效果 | 改 variation_seed 或 correction_seed，范围 0 至 4294967295。保留种子可复现。只想换笔迹时不改涂改种子。 |
 
 涂改会写进 PDF 和 G-code，重写还会占用行宽。检查 validate_layout 和 render_preview。锁定前确认最终版面。查看 list_blocks 时，笔迹开关为 variation_enabled，涂改记录在 simulation 内。

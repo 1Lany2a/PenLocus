@@ -25,7 +25,7 @@ from typing import Any
 
 import pymupdf as fitz
 
-from .variation import corrected_strokes, correction_choices, transform_glyph, glyph_stream_seed
+from .variation import corrected_strokes, correction_choices, wrong_glyph, transform_glyph, glyph_stream_seed
 from .open_strokes import OPEN_DATA, demo_catalog, read_medians
 
 
@@ -537,7 +537,7 @@ class FillItem:
     @staticmethod
     def validate_simulation(settings):
         limits = {"variant_rate": (0, 100), "vertical": (0, 100), "rate": (0, 100), "strength": (0, 100),
-                  "pair": (0, 100), "height": (25, 75), "gap": (0, 5)}
+                  "pair": (0, 100), "swap": (0, 100), "height": (25, 75), "gap": (0, 5)}
         if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct"}:
             raise PaperInkError("手写模拟参数无效")
         if not isinstance(settings.get("correct", False), bool):
@@ -938,6 +938,12 @@ class Document:
             previous[identity] = index
             return choices[index]
 
+        def substitute(glyph, seed):
+            face = self.catalog._font(glyph.font_key)
+            variants = face["variants"]
+            other = wrong_glyph(glyph, variants, seed)
+            return (other, glyph.advance_mm) if other else None
+
         marks = {}
         placed_rows = []
         offset = 0
@@ -986,13 +992,37 @@ class Document:
                         pair_width = advance + spacing + nxt[4]
                         if nxt[2] and nxt[0].isalnum() and 2 * pair_width + gap <= limit:
                             count, total = 2, pair_width
-                    shift = total + gap
+                    mistakes = [None]
+                    if count == 2:
+                        # Swap only the draft, keeping the original layout and rewrite intact.
+                        pair_glyphs = (glyph, nxt[2])
+                        can_swap = ch != nxt[0] and ch.isalpha() and nxt[0].isalpha()
+                        if can_swap and (strike_seed >> 8) % 100 < item.simulation.get("swap", 30):
+                            mistakes = [(nxt[2], glyph.advance_mm), (glyph, nxt[2].advance_mm)]
+                        else:
+                            mistakes = [None, None]
+                            first_slot = 0 if strike_seed % 4 else 1
+                            for slot in (first_slot, 1 - first_slot):
+                                mistakes[slot] = substitute(pair_glyphs[slot], strike_seed + slot)
+                                if mistakes[slot]:
+                                    break
+                            else:
+                                count, total, mistakes = 1, advance, [None]
+                    elif strike_seed % 2:
+                        mistakes[0] = substitute(glyph, strike_seed)
+                    if count == 1 and not mistakes[0] and not any(
+                            a != b for line in glyph.strokes for a, b in zip(line, line[1:])):
+                        mistakes[0] = substitute(glyph, strike_seed)
+                        if not mistakes[0]:
+                            # A dot has no partial path. Keep the original without a false correction.
+                            mistakes = []
+                    shift = total + gap if mistakes else 0
                     total += shift
                 if used and used + before + total > limit and not is_spacing(ch):
                     placed_rows.append((row, used, start, pos, fmt))
                     row, used, start, before = [], 0.0, pos, 0
                 if shift:
-                    marks[pos] = (count, shift, strike_seed)
+                    marks[pos] = (count, shift, strike_seed, mistakes)
                 row.append((ch, pos, glyph, scale, used + before, advance + shift, spacing))
                 if count == 2:
                     c, p, g, s, a, gap = tokens[index + 1]
@@ -1035,9 +1065,9 @@ class Document:
                         continue
                     x = origin + dx
                     if pos in marks:
-                        count, shift, strike_seed = marks[pos]
+                        count, shift, strike_seed, mistakes = marks[pos]
                         x += shift
-                        pending = (len(placements), count, shift, strike_seed)
+                        pending = (len(placements), count, shift, strike_seed, mistakes)
                     line_start = y + (tallest - s) * 6.85
                     if glyph is None:
                         content.append({"kind": "missing", "char": ch, "x_mm": round(x, 6), "baseline_mm": round(line_start + s * 6.85, 6)})
@@ -1089,9 +1119,9 @@ class Document:
                         placement["variation"] = variation
                     placements.append(placement)
                     if pending and len(placements) == pending[0] + pending[1]:
-                        first, count, shift, strike_seed = pending
+                        first, count, shift, strike_seed, mistakes = pending
                         group = placements[first:]
-                        draft = corrected_strokes(group, shift, strike_seed, item.simulation)
+                        draft = corrected_strokes(group, shift, strike_seed, item.simulation, mistakes)
                         lead = group[0]
                         lead["correction_count"] = count
                         lead["strokes_mm"] = draft + lead["strokes_mm"]

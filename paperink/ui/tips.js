@@ -80,8 +80,8 @@ const buttonNotes={
  fmtReset:['清除字符格式','恢复书写区的基础字体和字号，将所选内容的字间距重置为零。'],
  '微调步长':['微调步长','设置每次点击方向按钮或按方向键时原点移动的距离。'],
  '位置与尺寸':['位置与尺寸','展开或收起精确设置，按毫米调整书写区的坐标、宽度和高度。'],
- '随机笔迹':['随机笔迹','让每个字的字形和笔画产生自然变化，用强度调节变化幅度。'],
- '随机涂改':['随机涂改','随机写下并划掉一两个字，在右侧重写，会占用额外空间。'],
+ '随机笔迹':['随机笔迹','强度同时调节字高、字宽、倾斜、笔画偏移、弯曲和上下浮动。'],
+ '随机涂改':['随机涂改','单字可半写或写成形近字。双字可写错一个字或调换顺序，划掉后按原文重写。'],
  '换一组涂改':['换一组涂改','重新选择涂改的位置和手划轨迹，保留正文和随机笔迹。'],
  simulationSettings:['手写模拟参数','分别调整字形和笔画变化、连续涂改概率、划线位置与重写间隔。'],
  '应用参数':['应用参数','将改动应用到所选书写区，保留各自未修改的设置。'],
@@ -122,6 +122,11 @@ function controlNote(t){
  if(t.id==='hatch')return ['填充','沿闭合形状内部绘制平行线，可与虚线叠加。'];
  const id=t.id,dlg=t.closest('dialog'),title=localeUI.original(dlg,'aria-label');
  const text=t.dataset.action||(t.matches('.switch')?localeUI.original(t.querySelector('input'),'aria-label'):localeUI.original(t));
+ if(t.matches('.line:has(> #strikePower)'))return ['强度','同步调节涂改概率（0–10%）和划线浓度（0–100%），不改变双字占比或调换概率。'];
+ if(t.matches('.parameterRow:has(#correctionRate)'))return ['涂改概率','控制正文中涂改位置的比例。再次拖动侧栏强度会重设此值。'];
+ if(t.matches('.parameterRow:has(#correctionDensity)'))return ['划线浓度','调节划线的起伏和往返次数。设为零时不涂改。'];
+ if(t.matches('.parameterRow:has(#pairChance)'))return ['双字涂改占比','一次涂改选择两个字的概率，其余为单字。空间不足时改为单字。'];
+ if(t.matches('.parameterRow:has(#swapChance)'))return ['双字调换概率','仅在双字涂改中生效。先把相邻两字写反，再划掉重写。相同的字不调换。'];
  if(t.matches('.variantControl'))return ['单字多形频率','调节同一个字使用其他字形的概率，只有提供多种字形的字体才生效。'];
  if(t.matches('.parameterRow:has(#verticalShift)'))return ['上下浮动','随机改变每个字的上下位置，设为 0% 可关闭浮动。'];
  if(t.matches('#fontList [role=option]'))return ['预览字体','悬停试写，点击应用到选中文字或整个书写区。'];
@@ -215,7 +220,7 @@ function controlNote(t){
  return note
 }
 
-const hintSelector='button,summary,.switch,.check,select,.stepper,.variantControl,.parameterRow:has(#verticalShift),#fontList [role=option],[id^=fallback][role=option]';
+const hintSelector='button,summary,.switch,.check,select,.stepper,.variantControl,.parameterRow:has(#verticalShift,#correctionRate,#correctionDensity,#pairChance,#swapChance),.line:has(> #strikePower),#fontList [role=option],[id^=fallback][role=option]';
 function mountButtonHelp(){
  const tip=el('div','pv-tip');tip.id='actionTip';tip.setAttribute('role','tooltip');tip.setAttribute('popover','manual');tip.hidden=true;
  let current=null,job=0;

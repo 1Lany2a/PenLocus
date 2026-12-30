@@ -833,7 +833,7 @@ function parameterSlider(name,id,value,change,min=0,max=100,step=1,unit='%'){
  number.value=range.value;
  line.classList.add('parameterRow');
  line.lastChild.replaceWith(el('div','dim parameterValue',number,el('span','',unit.trim())));
- const format=step<1?/^\d(?:\.\d?)?$/:/^\d{1,3}$/;
+ const format=step<1?/^\d{1,3}(?:\.\d?)?$/:/^\d{1,3}$/;
  function allowed(text){return text===''||(format.test(text)&&Number(text)<=max)}
  number.onbeforeinput=e=>{
   if(e.data==null||!e.inputType.startsWith('insert'))return;
@@ -858,7 +858,10 @@ function simulationSettings(b){
   el('strong','','随机笔迹'),...ink,
   parameterSlider('上下浮动','verticalShift',settings.vertical??0,v=>changes.vertical=v),
   rule(),el('strong','','随机涂改'),
-  parameterSlider('连续涂改两字的概率','pairChance',settings.pair??30,v=>changes.pair=v),
+  parameterSlider('涂改概率','correctionRate',settings.rate??5,v=>changes.rate=v,0,100,.1),
+  parameterSlider('划线浓度','correctionDensity',settings.strength??50,v=>changes.strength=v),
+  parameterSlider('双字涂改占比','pairChance',settings.pair??30,v=>changes.pair=v),
+  parameterSlider('双字调换概率','swapChance',settings.swap??30,v=>changes.swap=v),
   parameterSlider('划线位置','strikeHeight',settings.height??50,v=>changes.height=v,25,75),
   parameterSlider('重写间隔','rewriteGap',settings.gap??.6,v=>changes.gap=v,0,5,.1,' mm'),
   row(btn('取消',()=>d.close()),btn('应用参数',()=>{
@@ -897,10 +900,11 @@ function simulationPanel(b){
   row(el('strong','','手写模拟'),ib('simulationSettings','settings','手写模拟参数',()=>simulationSettings(b))),
   el('div','variantControl',parameterSlider('单字多形频率','variantRate',settings.variant_rate??0,v=>adjust('variant_rate',v,'variants'))),
   section('随机笔迹',b.random,on=>batch({random:on}),()=>batch({seed:freshSeed()}),
-   slider('强度','inkPower',b.power,v=>batch({power:v,strengths:undefined},'power'))),
+   slider('强度','inkPower',b.power,v=>batch(item=>({power:v,strengths:undefined,simulation:{...item.simulation,vertical:v}}),'power'))),
   section('随机涂改',!!settings.correct,on=>adjust('correct',on),()=>adjust('seed',freshSeed()),
-   slider('强度','strikePower',settings.strength??50,v=>adjust('strength',v,'strength')),
-   slider('频率','strikeFrequency',settings.rate??5,v=>adjust('rate',v,'rate')))
+   slider('强度','strikePower',settings.strength??50,v=>batch(item=>({
+    simulation:{...item.simulation,strength:v,rate:v/10}
+   }),'strength')))
  );
  panel.querySelector('.variantControl').hidden=true;
  panel.classList.add('simulation');return panel

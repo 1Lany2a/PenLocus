@@ -68,11 +68,14 @@ def exercise(folder):
                 smoothPen([[1,2],[1.01,2]],1).length===2 &&
                 smoothPen([[0,0],[10,0],[10,10]],1).some(([x,y])=>Math.hypot(10-x,y)<.2)""")
             assert js("document.querySelector('.brand').textContent==='PenLocus' && pageItemCounts(0)==='文本 0 · 绘迹 0'")
-            js("simulationSettings(textDefaults);true")
+            js("""window.setPower=v=>{const p=$('inkPower');p.value=v;p.dispatchEvent(new Event('input'))};
+                setPower(72);true""")
+            assert js("textDefaults.simulation.vertical===72 && textDefaults.simulation.variant_rate===50")
+            js("setPower(50);simulationSettings(textDefaults);true")
             wait_for("!!$('verticalShift')")
             assert js("""$('verticalShift').value==='50' && (() => {
                 const tracks=[...document.querySelectorAll('.simulationDialog .parameterRow input[type=range]')];
-                return tracks.length===9 && tracks.every(t=>t.offsetWidth===tracks[0].offsetWidth &&
+                return tracks.length===12 && tracks.every(t=>t.offsetWidth===tracks[0].offsetWidth &&
                     t.offsetLeft===tracks[0].offsetLeft && t.offsetWidth>60)
             })()""")
             js("""window.verticalValue=$('verticalShift').parentElement.querySelector('.dim .pv-input');
@@ -97,7 +100,16 @@ def exercise(folder):
                 return !field.dispatchEvent(new InputEvent('beforeinput',
                     {cancelable:true,data:'999',inputType:'insertFromPaste'}))
             })()""")
-            js("document.querySelector('dialog[open]').close();openDocument('import');true")
+            # A hidden WebView may suspend the close event until the next animation frame.
+            js("(()=>{const d=$('correctionRate').closest('dialog');d.close();d.remove()})();true")
+            js("""window.setRange=(id,v)=>{const p=$(id);p.value=v;p.dispatchEvent(new Event('input'))};
+                setRange('strikePower',21);simulationSettings(textDefaults);true""")
+            assert js("!$('strikeFrequency') && $('correctionDensity').value==='21' && $('correctionRate').value==='2.1'")
+            js("""setRange('pairChance',35);setRange('swapChance',73);
+                document.querySelector('.simulationDialog[open] .solid').click();true""")
+            js("setRange('strikePower',50);true")
+            assert js("textDefaults.simulation.rate===5 && textDefaults.simulation.pair===35 && textDefaults.simulation.swap===73")
+            js("openDocument('import');true")
             wait_for("pages.length===3 && !busy")
             js("""setDrawing(true);brush='polyline';
                 window.pt=(x,y)=>drawDown({target:sheet},{x,y},()=>{});
