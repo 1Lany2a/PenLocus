@@ -307,6 +307,27 @@ class Session:
                 raise PaperInkError("选区字体不可用")
         return item
 
+    def restore_locked(self, doc, item, lines=None):
+        """Use the old correction algorithm only when it reproduces the saved ink."""
+        if not item.locked or not item.simulation.get("correct"):
+            return
+        original = next((i for i in self.doc.fills(item.page_number) if i.id == item.id), None)
+        if not original or not original.locked or original.layout_state != "valid":
+            return
+        # Never take coordinates from the browser or trust a project checksum alone.
+        if digest_obj(original.layout) != original.layout_sha256:
+            return
+        # Verify both the original full drafts and the earlier em-centred substitutions.
+        for compatibility in ({"legacy": True}, {"em_center": True}):
+            old_lines = [] if lines is not None else None
+            data = doc._layout(item, lines=old_lines, **compatibility)
+            if data["state"] == "valid" and data == original.layout:
+                item.layout, item.layout_state = data, "valid"
+                item.layout_sha256 = digest_obj(data)
+                if lines is not None:
+                    lines.extend(old_lines)
+                return
+
     def snapshot(self, state, *, single=False, selected=None):
         # Share immutable PDF bytes and native glyph cache, never accept frozen paths from JS.
         doc = copy.copy(self.doc)
@@ -327,6 +348,7 @@ class Session:
                     continue
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
                 self.font_plan(item, block, state.get("fontPolicy", {}))
+                self.restore_locked(doc, item)
                 if item.id in seen:
                     raise PaperInkError("书写区编号重复")
                 seen.add(item.id)
@@ -482,7 +504,8 @@ class Session:
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
                 menus, skipped = self.font_plan(item, block, state.get("fontPolicy", {}), with_menus=True)
                 lines = []
-                data = doc._layout(item, lines=lines)
+                self.restore_locked(doc, item, lines)
+                data = item.layout or doc._layout(item, lines=lines)
                 active = {item.font_key, *(g["font_key"] for g in data["placements"])}
                 result.append(dict(lines=lines, fallbacks=[self.keys.index(k) for k in item.fallback_fonts],
                                    menus=menus, skippedFonts=skipped, multi=any(self.multiple_shapes(k) for k in active),

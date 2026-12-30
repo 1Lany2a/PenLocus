@@ -142,7 +142,7 @@ def variation_summary(item):
         round(item.variation_stroke), round(item.variation_bend))
 
 
-def correction_choices(item):
+def correction_choices(item, *, legacy=False):
     """Pick stable UTF-16 positions independently of text wrapping or ink variation."""
     settings = item.simulation
     rate = settings.get("rate", 5)
@@ -155,9 +155,15 @@ def correction_choices(item):
             letters.append(offset)
         offset += 2 if ord(char) > 0xffff else 1
     rng = random.Random(f"strike:{item.id}:{settings.get('seed', 71)}")
-    rng.shuffle(letters)
+    count = math.ceil(len(letters) * rate / 100)
+    if not legacy and count > 1 and len(letters) >= 4 * count:
+        # Reserve two intervening characters without retries or losing any targets.
+        slots = sorted(rng.sample(range(len(letters) - 2 * (count - 1)), count))
+        letters = [letters[slot + 2 * i] for i, slot in enumerate(slots)]
+    else:
+        rng.shuffle(letters)
     return {pos: (rng.random() * 100 < settings.get("pair", 30), rng.getrandbits(32))
-            for pos in letters[:math.ceil(len(letters) * rate / 100)]}
+            for pos in letters[:count]}
 
 
 def _crossout(left, right, centers, size, force, seed):
@@ -211,20 +217,93 @@ def _crossout(left, right, centers, size, force, seed):
     return stroke
 
 
-def corrected_strokes(group, shift, seed, settings):
+# Each group contains visually similar characters, independent of handwriting style.
+_LOOKALIKES = {}
+for _group in (
+    "一二三 十千干于 人入八 大太犬 天夫夭 木本术末未 末未朱 土士王 玉王主 日目白田由甲申 "
+    "口囗回 夕久 了子予 刀力 九丸 几凡 牛午 手毛 己已巳 无元 夫失 云去 今令 金全 "
+    "千干平 万方 以似 住往 休体 沐林 河何 清请情晴精睛 语悟 吗妈码马 抱泡跑炮 "
+    "形彤 见贝 月用 有右石 历厉 庆床 庄压 近进 远运 连车 问间闷 开井升 并开 "
+    "道首 时村对 待持诗特 得很 地他池也 风凤 之乏 心必 上止 下卞 水永冰 "
+    "暖缓援 读续卖 级极吸及 拔拨 拆折 汉汊 洋样 羊半 美姜 是足 友反 早旱草 "
+    "我找 钱线浅践 话活 祖组租 里重理 朋明 章童 常堂 席度 孝考 看着 兔免 "
+    "你他 好如她 字学 宁宇 语话 说悦 更吏 故做 世廿 界介 永水 买卖 首自 文义 头买 实买 许计 乎平 目自 向问 "
+    "0OQ 1Il 2Z 5S 6G 8B 9g bd pq mn uv ce ao EF HN PR VW"
+).split():
+    for _char in _group:
+        _LOOKALIKES.setdefault(_char, []).extend(c for c in _group if c != _char)
+
+
+def wrong_glyph(glyph, variants, seed):
+    """Only use explicit lookalikes. Connected strokes can mask unrelated shapes."""
+    rng = random.Random(seed)
+    candidates = list(_LOOKALIKES.get(glyph.char, ()))
+    rng.shuffle(candidates)
+    for char in candidates:
+        forms = variants.get(char)
+        if forms:
+            candidate = rng.choice(forms)
+            if candidate.strokes != glyph.strokes:
+                return candidate
+    return None
+
+
+def half_written(strokes, fraction=.5):
+    """Stop near the midpoint of the pen-down distance, including single-stroke letters."""
+    left = sum(math.dist(a, b) for line in strokes for a, b in zip(line, line[1:])) * fraction
+    if not left:
+        return strokes[:len(strokes) // 2]
+    prefix = []
+    for line in strokes:
+        path = [line[0]]
+        prefix.append(path)
+        for a, b in zip(line, line[1:]):
+            distance = math.dist(a, b)
+            if distance >= left:
+                path.append([x + (y - x) * left / distance for x, y in zip(a, b)])
+                return prefix
+            path.append(b)
+            left -= distance
+    return prefix
+
+
+def corrected_strokes(group, shift, seed, settings, mistakes, *, legacy=False, em_center=False):
     """Write a draft, strike it, then keep the original glyphs as the rewrite."""
     force = settings.get("strength", 50) / 100
     draft, centers, heights = [], [], []
     level = (settings.get("height", 50) - 50) / 100
-    for glyph in group:
-        x1, y1, x2, y2 = glyph["bounds_mm"]
+    for glyph, mistake in zip(group, mistakes, strict=True):
+        ink = glyph["strokes_mm"]
+        if mistake:
+            # Fit the candidate into the original advance without stretching its aspect ratio.
+            ox, oy = glyph["origin_mm"]
+            scale = glyph["scale"]
+            other, advance = mistake
+            x1, y1, x2, y2 = other.bounds_mm
+            factor = scale * min(1, advance / max(.01, x2 - x1), 6.85 / max(.01, y2 - y1))
+            dx = ox + (advance * scale - (x1 + x2) * factor) / 2
+            # The font's ink can sit well below its em centre. Match the actual
+            # rewrite, including its seeded vertical movement and local size.
+            _, top, _, bottom = glyph["bounds_mm"]
+            center_y = oy + 6.85 * scale / 2 if em_center else (top + bottom) / 2
+            dy = center_y - (y1 + y2) * factor / 2
+            ink = [[(dx + x * factor, dy + y * factor) for x, y in line] for line in other.strokes]
+        elif not legacy and len(group) == 1:
+            ink = half_written(ink, random.Random(seed).triangular(.4, .6))
+        xs = [x for line in ink for x, _ in line]
+        ys = [y for line in ink for _, y in line]
+        if not xs:
+            return []
+        x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+        if legacy:
+            x1, y1, x2, y2 = glyph["bounds_mm"]
         cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
         # The draft is scaled about its own ink bounds, not the font's em square.
         # Keep some adjustment range for flat glyphs such as 一.
         height = max((y2 - y1) * (1 - .09 * force), .3 * glyph["scale"] * 6.85)
         centers.append((cx - shift, cy + level * height))
         heights.append(height)
-        for stroke in glyph["strokes_mm"]:
+        for stroke in ink:
             draft.append([[round(cx + (x - cx) * (1 - .05 * force) - shift, 6),
                            round(cy + (y - cy) * (1 - .09 * force), 6)] for x, y in stroke])
     first = group[0]

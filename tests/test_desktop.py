@@ -36,6 +36,27 @@ class DesktopTests(TestCase):
         self.assertEqual(result["lines"][0]["w"], original["lines"][0]["w"])
         self.assertEqual(result["lines"][0]["z"], 6)
 
+    def test_locked_v120_corrections(self):
+        self.block.update(text="一二三十一二三十", locked=True,
+                          simulation=dict(correct=True, rate=100, pair=100, strength=50, seed=84))
+        doc = self.session.snapshot(self.state)
+        item = doc.fills(1)[0]
+        item.layout = doc._layout(item, legacy=True)
+        item.layout_state = "valid"
+        item.layout_sha256 = core.digest_obj(item.layout)
+        expected = doc.preview_paths(1)
+        self.assertEqual(core.digest_obj(expected)[:12], "d4f15b7b003f")
+        doc.save_project(self.root / "output.plx", self.root / "output.pdf")
+        from paperink.desktop import ink_data
+        for _ in range(2):
+            self.state = dict(self.call("open"), page=1)
+            self.block = self.state["pages"][0][0]
+            self.assertEqual(self.layout()["path"], ink_data(item.layout)["path"])
+            self.assertEqual(self.session.snapshot(self.state).preview_paths(1), expected)
+            self.call("save")
+        self.block["locked"] = False
+        self.assertNotEqual(self.session.snapshot(self.state).preview_paths(1), expected)
+
     def test_fullwidth_indents_and_missing_positions(self):
         self.block["text"] = "一\n\u3000\u3000二\u00a0三\u200b十"
         result = self.layout()
@@ -544,19 +565,130 @@ class DesktopTests(TestCase):
                         strokes_mm=[[[x, top], [x+5, bottom]]])
 
         for top, bottom in [(4, 6), (1, 5), (3, 3)]:
-            center = (top + bottom) / 2
             for force in (20, 55, 100):
                 for seed in range(12):
-                    line = corrected_strokes([glyph(9, top, bottom)], 8, seed, dict(strength=force))[-1]
-                    self.assertEqual(line[0][1], center)
+                    draft, line = corrected_strokes([glyph(9, top, bottom)], 8, seed, dict(strength=force), [None])
+                    center = (draft[0][1] + draft[-1][1]) / 2
+                    self.assertAlmostEqual(line[0][1], center, places=5)
                     self.assertLess(min(y for x, y in line), center)
                     self.assertGreater(max(y for x, y in line), center)
                     self.assertAlmostEqual(sum(y for x, y in line) / len(line), center, delta=.08)
         group = [glyph(18, 4, 6), glyph(26, 1, 5)]
         for level in (25, 50, 75):
-            line = corrected_strokes(group, 16, 5, dict(height=level, strength=70))[-1]
+            line = corrected_strokes(group, 16, 5, dict(height=level, strength=70), [None, None])[-1]
             self.assertAlmostEqual(line[0][1], 5 + (level-50) / 100 * 2.055, places=5)
             self.assertLess(max(y for x, y in line if x >= 12.5), 4.5)
+
+    def test_half_written_and_wrong_glyph_drafts(self):
+        from paperink.variation import half_written, wrong_glyph
+        self.assertEqual(half_written([[(0, 0), (2, 0), (8, 0)]]), [[(0, 0), (2, 0), [4, 0]]])
+        forms = self.catalog.fonts[self.session.keys[0]]["variants"]
+        self.assertIn(wrong_glyph(forms["一"][0], forms, 5).char, "二三")
+        from dataclasses import replace
+        head = replace(forms["三"][0], char="头")
+        unrelated = replace(head, char="踞", strokes=head.strokes[::-1])
+        choices = {"头": [head], "踞": [unrelated]}
+        self.assertIsNone(wrong_glyph(head, choices, 5))
+        choices["买"] = [replace(forms["二"][0], char="买")]
+        self.assertEqual(wrong_glyph(head, choices, 5).char, "买")
+        self.assertIsNone(wrong_glyph(forms["一"][0], {"一": forms["一"]}, 5))
+        self.block.update(text="一", simulation=dict(correct=True, rate=100, pair=0))
+        counts, stops = set(), set()
+        for seed in range(12):
+            self.block["simulation"]["seed"] = seed
+            doc = self.session.snapshot(self.state)
+            glyph, = doc._layout(doc.fills(1)[0])["placements"]
+            self.assertEqual(glyph["char"], "一")
+            paths = glyph["strokes_mm"]
+            counts.add(len(paths) - 2)
+            self.assertAlmostEqual(paths[-1][-1][0] - paths[-1][0][0], 4.85)
+            if len(paths) == 3:
+                fraction = (paths[0][-1][0] - paths[0][0][0]) / (4.85 * .975)
+                self.assertTrue(.4 <= fraction <= .6)
+                stops.add(round(fraction, 3))
+        self.assertGreater(len(stops), 1)
+        self.assertIn(1, counts)
+        self.assertTrue(counts & {2, 3})
+
+    def test_sparse_corrections_are_spaced_and_repeatable(self):
+        from paperink.variation import correction_choices
+        from types import SimpleNamespace
+        item = SimpleNamespace(id="box", text="一，😀二" * 50, simulation=dict(correct=True, rate=10))
+        offsets = [5 * i + d for i in range(50) for d in (0, 4)]
+        for seed in range(20):
+            item.simulation["seed"] = seed
+            choices = correction_choices(item)
+            self.assertEqual(choices, correction_choices(item))
+            indices = sorted(offsets.index(pos) for pos in choices)
+            self.assertEqual(len(indices), 10)
+            self.assertTrue(all(b - a >= 3 for a, b in zip(indices, indices[1:])))
+        item.simulation["rate"] = 100
+        self.assertEqual(set(correction_choices(item)), set(offsets))
+
+    def test_substitutions_follow_rewrite_height(self):
+        from paperink.variation import corrected_strokes
+        other = self.catalog._font(self.session.keys[0])["variants"]["二"][0]
+        glyph = dict(origin_mm=[20, 10], scale=1, bounds_mm=[20, 14, 25, 18],
+                     strokes_mm=[[[20, 14], [25, 18]]])
+        for power in (1, 38, 39, 76, 77, 100):
+            draft = corrected_strokes([glyph], 6, 84, {"strength": power}, [(other, 5)])
+            ys = [y for line in draft[:-1] for _, y in line]
+            self.assertAlmostEqual((min(ys) + max(ys)) / 2, 16, places=5)
+            self.assertAlmostEqual(draft[-1][0][1], 16, places=5)
+
+    def test_locked_em_center_project(self):
+        self.block.update(text="一二", locked=True, simulation=dict(correct=True, rate=100, pair=100, swap=100))
+        doc = self.session.snapshot(self.state)
+        item = doc.fills(1)[0]
+        item.layout = doc._layout(item, em_center=True)
+        item.layout_state = "valid"
+        item.layout_sha256 = core.digest_obj(item.layout)
+        self.assertNotEqual(item.layout, doc._layout(item))
+        doc.save_project(self.root / "output.plx", self.root / "output.pdf")
+        self.state = dict(self.call("open"), page=1)
+        self.assertEqual(self.session.snapshot(self.state).preview_paths(1), doc.preview_paths(1))
+
+    def test_transpose_draft_only(self):
+        self.block.update(text="一二三十", simulation=dict(correct=True, rate=100, pair=100, swap=100))
+        with patch.object(core, "corrected_strokes", wraps=core.corrected_strokes) as render:
+            layout = self.layout()
+            self.assertFalse(layout["overflow"])
+            self.assertEqual(["".join(m[0].char for m in call.args[-1]) for call in render.call_args_list],
+                             ["二一", "十三"])
+            self.assertEqual(["".join(g["char"] for g in call.args[0]) for call in render.call_args_list],
+                             ["一二", "三十"])
+            self.assertEqual(layout, self.layout())
+            render.reset_mock()
+            self.block["text"] = "一一"
+            self.layout()
+            self.assertEqual(sum(bool(m) for m in render.call_args.args[-1]), 1)
+
+    def test_pair_has_exactly_one_error(self):
+        self.block.update(text="一二", simulation=dict(correct=True, rate=100, pair=100, swap=0))
+        slots = []
+        with patch.object(core, "corrected_strokes", wraps=core.corrected_strokes) as render:
+            for seed in range(16):
+                self.block["simulation"]["seed"] = seed
+                self.layout()
+                mistakes = render.call_args.args[-1]
+                self.assertEqual(len(mistakes), 2)
+                slot, = [i for i, value in enumerate(mistakes) if value]
+                self.assertNotEqual(mistakes[slot][0].char, self.block["text"][slot])
+                slots.append(slot)
+            self.assertEqual(set(slots), {0, 1})
+            self.assertGreater(slots.count(0), slots.count(1))
+            # The four-character test font has no lookalike for 十.
+            for text, slot in [("十一", 1), ("一十", 0)]:
+                self.block["text"] = text
+                self.layout()
+                mistakes = render.call_args.args[-1]
+                self.assertIsNotNone(mistakes[slot])
+                self.assertIsNone(mistakes[1 - slot])
+            self.block["text"] = "十十"
+            render.reset_mock()
+            self.layout()
+            self.assertEqual(render.call_count, 2)
+            self.assertTrue(all(call.args[-1] == [None] for call in render.call_args_list))
 
     def test_handwritten_correction_roundtrip(self):
         self.block.update(random=True, text="一二三十\n三十", simulation={})
@@ -576,7 +708,12 @@ class DesktopTests(TestCase):
         self.assertGreater(len(glyphs[0]["strokes_mm"]), len(plain["placements"][0]["strokes_mm"]))
         # The draft, cross-out gesture and rewrite stay together even in reverse rows.
         self.assertLess(glyphs[0]["strokes_mm"][0][0][0], glyphs[0]["strokes_mm"][-1][0][0])
-        self.assertEqual(len(doc.preview_paths(1)), 2 * sum(len(g["strokes_mm"]) for g in plain["placements"]) + 3)
+        self.assertEqual(len(doc.preview_paths(1)), sum(len(g["strokes_mm"]) for g in glyphs))
+        for index in (0, 2, 4):
+            original = plain["placements"][index:index+2]
+            original_count = sum(len(g["strokes_mm"]) for g in original)
+            draft_count = sum(len(g["strokes_mm"]) for g in glyphs[index:index+2]) - original_count - 1
+            self.assertGreaterEqual(draft_count, 2)
         strike = glyphs[0]["strokes_mm"][-2]  # One stroke follows for the rewritten 一.
         self.assertGreater(len(strike), 12)
         self.assertGreater(len({round(y, 2) for _, y in strike}), 8)
@@ -644,7 +781,7 @@ class DesktopTests(TestCase):
         with self.assertRaises(core.PaperInkError):
             self.call("review")
         for bad in ({"rate": -1}, {"correct": 1}, {"seed": True}, {"height": 80},
-                    {"gap": 6}, {"pair": 101}, {"strength": float("nan")}, {"other": 1}):
+                    {"gap": 6}, {"pair": 101}, {"swap": 101}, {"strength": float("nan")}, {"other": 1}):
             self.block["simulation"] = bad
             with self.assertRaises(core.PaperInkError):
                 self.layout()

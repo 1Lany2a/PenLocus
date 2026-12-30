@@ -28,7 +28,7 @@ FALLBACK = "fallback_fonts auto_fallback fallback_limit"
 SIMULATION = {
     "vertical_shift": "vertical", "variant_rate": "variant_rate",
     "random_correction": "correct", "correction_rate": "rate", "correction_strength": "strength",
-    "pair_chance": "pair", "strike_height": "height", "rewrite_gap_mm": "gap", "correction_seed": "seed",
+    "pair_chance": "pair", "swap_chance": "swap", "strike_height": "height", "rewrite_gap_mm": "gap", "correction_seed": "seed",
 }
 STYLE += " variation_seed " + " ".join((*VARIATION_STRENGTH_FIELDS, *SIMULATION))
 PAPER = {"A3": (297, 420), "A4": (210, 297), "A5": (148, 210), "A6": (105, 148),
@@ -132,8 +132,9 @@ for key in (RECT + " font_size_mm letter_spacing_mm line_height_mm").split():
     FIELDS[key] = dict(type="number", minimum=0)
 
 
-for key in (*VARIATION_STRENGTH_FIELDS, "vertical_shift", "variant_rate", "correction_rate", "correction_strength", "pair_chance"):
+for key in (*VARIATION_STRENGTH_FIELDS, "vertical_shift", "variant_rate", "correction_rate", "correction_strength", "pair_chance", "swap_chance"):
     FIELDS[key] = dict(type="number", minimum=0, maximum=100, description="百分比")
+FIELDS["swap_chance"]["description"] = "双字涂改中调换相邻两字顺序的概率，默认 30%"
 for key in ("variation_seed", "correction_seed"):
     FIELDS[key] = dict(type="integer", minimum=0, maximum=2**32-1, description="更换种子可重新生成")
 
@@ -373,6 +374,8 @@ def edit_block(doc, block, args, *, new=False):
         for field in VARIATION_STRENGTH_FIELDS:
             changes.setdefault(field, strength)
     settings = {field: changes.pop(k) for k, field in SIMULATION.items() if k in changes}
+    if "random_strength" in args:
+        settings.setdefault("vertical", strength)
     if settings:
         changes["simulation"] = {**block.simulation, **settings}
     result = {}

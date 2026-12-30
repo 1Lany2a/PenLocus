@@ -226,13 +226,18 @@ class AgentTests(unittest.TestCase):
     def test_simulation_and_export_settings(self):
         self.call("update_block", project="b.plx", block_id="fill-001", output="var.plx",
                   random_strength=23, variation_height=34, variation_seed=75, correction_seed=78,
-                  random_correction=True, correction_rate=50, pair_chance=0, rewrite_gap_mm=.4)
+                  random_correction=True, correction_rate=50, pair_chance=0, swap_chance=67, rewrite_gap_mm=.4)
         self.call("update_block", project="var.plx", block_id="fill-001", output="sim.plx",
                   strike_height=52, correction_strength=25)
         block, = self.call("open_project", project="sim.plx")["blocks"]
         self.assertEqual((block["variation_height"], block["variation_width"], block["variation_seed"]), (34, 23, 75))
-        self.assertEqual(block["simulation"], dict(correct=True, seed=78, rate=50, strength=25,
-                                                    height=52, pair=0, gap=.4))
+        self.assertEqual(block["simulation"], dict(correct=True, seed=78, rate=50, strength=25, vertical=23,
+                                                    height=52, pair=0, swap=67, gap=.4))
+        self.call("update_block", project="sim.plx", block_id="fill-001", output="shift.plx",
+                  random_strength=80, vertical_shift=17)
+        changed, = self.call("open_project", project="shift.plx")["blocks"]
+        self.assertEqual(changed["simulation"]["vertical"], 17)
+        self.assertEqual(changed["simulation"]["rate"], 50)
         opts = self.call("set_export_options", project="sim.plx", output="opt.plx", serpentine=True,
                          pen_down_mm=2, return_to_start=True, dot_dwell_ms=50)
         self.assertEqual(opts["options"], self.call("get_document_info", project="opt.plx")["options"])
