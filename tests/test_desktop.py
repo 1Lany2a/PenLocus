@@ -26,6 +26,56 @@ def add_test_fonts(catalog):
 
 
 class DesktopTests(TestCase):
+    def test_current_save_and_save_as(self):
+        self.call("save")
+        initial = self.root / "output.plx"
+        self.session.pick = lambda *args: self.fail("Unexpected picker")
+        self.block["text"] = "一"
+        self.call("save")
+        before = initial.read_bytes()
+        self.assertEqual(json.loads(before)["fills_by_page"]["1"][0]["text"], "一")
+        self.session.pick = lambda *args: None
+        self.assertIsNone(self.session.execute("save", dict(self.state, saveAs=True)))
+        self.assertEqual(self.session.project, initial)
+        other = self.root / "copy.plx"
+        self.session.pick = lambda *args: other
+        self.session.execute("save", dict(self.state, saveAs=True))
+        self.session.pick = lambda *args: self.fail("Unexpected picker")
+        self.block["text"] = "二"
+        self.call("save")
+        self.assertEqual(initial.read_bytes(), before)
+        self.assertEqual(core.Document.load_project(other, None, self.catalog)[0].fills(1)[0].text, "二")
+        other.write_bytes(before)
+        with self.assertRaises(core.PaperInkError):
+            self.call("save")
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_fit_round_trip_and_cache(self):
+        self.block.update(runs={"0": {"gap": .6, "size": 6}}, paras={"0": {"line": 12}})
+        self.state["pages"][0].append(dict(id=2, kind="line", x=11, y=21, w=18, h=12,
+                                          paths=[[[0, 0], [18, 12]]]))
+        self.layout()
+        with patch.object(core.Document, "_layout", side_effect=AssertionError("unexpected layout")):
+            original = self.call("pathPreview")
+        self.block["text"] = "一二三"
+        self.assertNotEqual(self.call("pathPreview"), original)
+        self.block["text"] = "一二三十"
+        size = self.state["sizes"][0]
+        for target in ([210, 148], size):
+            result = self.session.execute("fitPage", dict(self.state, target=target))
+            self.state.update(sizes=[target], anchors=[None], pages=[result["blocks"]], frames={"1": result["frame"]})
+            if target != size:
+                self.call("save")
+                self.state = dict(self.call("open"), page=1)
+                self.assertEqual(self.state["frames"], {"1": size})
+                self.assertTrue(self.state["initialInk"])
+                self.assertIsNone(self.state["anchors"][0])
+                self.assertAlmostEqual(self.state["pages"][0][0]["runs"]["0"]["size"], 6*148/size[1])
+        for a, b in zip(original, self.call("pathPreview"), strict=True):
+            for (x, y), (u, v) in zip(a, b, strict=True):
+                self.assertAlmostEqual(x, u, delta=.003)
+                self.assertAlmostEqual(y, v, delta=.003)
+
     def test_zero_width_tracking(self):
         self.block.update(text="一二", gap=1.5, w=18)
         original = self.layout()

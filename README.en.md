@@ -8,6 +8,8 @@ PenLocus helps a pen plotter write in the right boxes on a printed form. Open th
 
 ![Placing three text boxes on a plant observation sheet in the Chinese interface](docs/screenshots/edit.png)
 
+Keep the [B5 sample](docs/samples/B5.plx) beside its [blank PDF](docs/samples/B5.pdf). Labels and borders are plotted with the bundled font and drawing tools. Ctrl+S saves changes. Ctrl+Shift+S saves and switches to a copy. New project discards unsaved changes.
+
 ## Install and switch languages
 
 For Windows 10 or 11 x64, choose an MSI or portable ZIP from [Releases](https://github.com/1Lany2a/PenLocus/releases). Run the installer, or extract the entire archive before opening `PenLocus.exe`. Both require [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Packaged builds include Python.
@@ -36,7 +38,7 @@ When the next copy sits slightly farther to the right, align the pen over the sa
 
 ## First test
 
-1. Choose **File → Import PDF**. Check each page against the paper. For a practice run, choose **Blank page**.
+1. Choose **File → Import PDF**. Check each page against the paper. For a practice run, choose **New project**.
 2. In **Text**, drag a box and type. Double-click to edit, drag an edge to resize, or select a few characters to change their formatting. In **Draw**, add a line or a shape.
 3. Use **Preview → Overlay** to check alignment or **Ink only** to inspect the new strokes. Resolve missing glyphs and overflow before export.
 4. Press **Ctrl+K** and mark a clear intersection. Fine-tune the point in the magnifier. Save the `.plx` project and keep its companion PDF beside it.
@@ -49,8 +51,8 @@ When the next copy sits slightly farther to the right, align the pen over the sa
 
 ### Documents and editing
 
-- Import a multi-page PDF or start with a blank sheet. Change the current page to A4, B5 or another preset, enter custom dimensions in millimeters or swap width and height. Resizing keeps ink positions and text sizes, stretches the background and resets the page origin.
-- Use **New ink layer** to clear text, drawings and origins while keeping the background. Reopen a project with the matching PDF and fonts. If the source moved, locate the original file.
+- Import a multi-page PDF or start with a blank sheet. Change the current page to A4, B5 or another preset, enter custom dimensions in millimeters or swap width and height. Resizing centers and scales ink uniformly, stretches the background and resets the origin. Turn off Fit ink to paper to keep millimeter positions.
+- Use **Clear all ink** to remove text and drawings while retaining the background and origins. Reopen a project with the matching PDF and fonts. If the source moved, locate the original file.
 - Browse thumbnails, zoom at the pointer with the wheel, right-drag to pan and fit the page with **Ctrl+0**. Hide either side panel. Theme, language and panel preferences are kept locally.
 - **Edit text** and **Edit strokes** list their own items. In multi-select, click cards or objects on the page to toggle them. Exiting restores your previous drawing tool. Shift-click a range or Ctrl-click individual items. Select all, deselect all, move, copy, duplicate, lock or delete. Locked items are protected from editing and deletion. Undo and redo cover both text and drawings.
 
@@ -65,11 +67,10 @@ When the next copy sits slightly farther to the right, align the pen over the sa
 ![Font comparison and custom samples](docs/screenshots/fonts.png)
 ![Handwriting and correction controls](docs/screenshots/simulation.png)
 
-### Drawing and G-code import
+### Drawing
 
 - Draw freehand, lines, rectangles, ellipses, triangles, arrows and polylines. Click to confirm each polyline vertex. Right-click, click outside the page or press Enter to finish. Esc cancels. Changing pages finishes confirmed segments on their original sheet.
 - Right-click to select and right-click the selection for actions. Drag a marquee with **Select**. Rotate groups by 90°, mirror them or apply dashes. Erase locally with a radius in millimeters. Scroll over the radius field to adjust it. The alignment grid stays out of exports.
-- **File → Import G-code** reads linear millimeter paths with G0/G1, G90/G91 and separate Z moves. It places paths relative to a confirmed origin when possible, otherwise centers them. Review placement before adding them. The importer does not execute commands. Arcs, inch units and combined XY/Z motion are unsupported.
 
 - Freehand smoothing works in paper coordinates. Hatch rectangles, ellipses and triangles, with optional dashes on both outlines and fill. Adjust dash pitch (2.5–20 mm), hatch spacing (1–15 mm) and angle (0–180°) with the wheel, arrows or keyboard.
 
@@ -94,7 +95,7 @@ When the next copy sits slightly farther to the right, align the pen over the sa
 
 | Task | Default |
 | --- | --- |
-| Import PDF / open project / blank page | Ctrl+O / Ctrl+Shift+O / Ctrl+N |
+| Import PDF / open project / new project | Ctrl+O / Ctrl+Shift+O / Ctrl+N |
 | Save / preview / export | Ctrl+S / Ctrl+P / Ctrl+E |
 | Text or draw / duplicate | Ctrl+M / Ctrl+D |
 | Set origin / fit page | Ctrl+K / Ctrl+0 |

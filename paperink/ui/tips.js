@@ -10,7 +10,7 @@ const buttonNotes={
  importFont:['导入字体','将 TTF、OTF、域笔笔画 JSON、JSON.GZ 或 graphics.txt 添加到本机字体库。'],
  useFont:['应用字体','将选中的字体应用到当前文字或书写区，保留原有字号和间距。'],
  projectBtn:['打开工程','打开 .plx 工程并校验配套的 PDF 底稿，恢复文本、绘迹及标定。','Ctrl + Shift + O'],
- files:['文件','导入 PDF 或 G-code、打开工程、新建空白底稿或填写层。'],
+ files:['文件','导入 PDF、打开或新建工程，保存和导出笔迹。'],
  settingsBtn:['设置','自定义快捷键、默认纸张、网格和提示，也可重播新手指导。'],
  '默认纸张大小':['默认纸张大小','选择启动时和新建空白底稿时默认使用的纸张。'],
  '保存设置':['保存设置','在本机保存偏好，当前底稿尺寸保持不变。'],
@@ -37,7 +37,14 @@ const buttonNotes={
  '粘贴笔迹':['粘贴笔迹','在当前鼠标位置粘贴之前复制的笔迹。','Ctrl + V'],
  '删除笔迹':['删除笔迹','删除所选未锁定的笔迹，可以撤销。','Delete'],
  '显示更多笔迹':['显示更多笔迹','继续显示这一页的后续笔迹。'],
- save:['保存工程','将文本、绘迹、原点和出码设置另存为 .plx 工程，保留配套的 PDF。','Ctrl + S'],
+ save:['保存工程','保存到当前工程，首次保存时选择位置。'],
+ saveAs:['另存为','保存为新工程，并切换到新文件。'],
+ '保存':['保存工程','保存到当前工程，首次保存时选择位置。'],
+ '另存为':['另存为','保存为新工程，并切换到新文件。'],
+ '导出':['导出','选择页面与文件格式'],
+ '笔迹随纸张等比缩放':['笔迹随纸张等比缩放','按比例调整位置、字号、间距和绘迹，居中保留留白。'],
+ '清除所有笔迹':['清除所有笔迹','清空所有页的文本与绘迹，包括锁定项。保留底稿和原点，可撤销。'],
+ '新建工程':['新建工程','替换当前工程，未保存的更改将丢失。'],
  export:['导出','选择页面，导出笔迹、含底稿的 PDF 或逐页校对 G-code。'],
  undo:['撤销','恢复到上一次编辑前的状态，包括刚删除的书写区。','Ctrl + Z'],
  redo:['重做','重新执行刚刚撤销的编辑操作。','Ctrl + Y'],
@@ -106,7 +113,7 @@ function describeControl(t){
  }
  if(t.matches('#font,.fallbackPicker')&&fonts[t.value])note=[note[0]+' · '+fonts[t.value],note[1]];
  const id=({originBtn:'origin',importBtn:'import',projectBtn:'open',textMode:'mode',drawMode:'mode',
-  '导入 PDF':'import','打开工程':'open','创建副本':'duplicate','空白底稿':'blank'})[t.id||t.dataset.action]||t.id;
+  '导入 PDF':'import','打开工程':'open','创建副本':'duplicate','新建工程':'blank','保存':'save','另存为':'saveAs','导出':'export'})[t.id||t.dataset.action]||t.id;
  if(Object.hasOwn(settings.keys,id)&&!t.disabled&&mode!=='anchor'&&!(id==='preview'&&mode==='preview'))
   return [note[0],note[1],settings.keys[id].replaceAll('+',' + ')];
  return note
@@ -164,8 +171,8 @@ function controlNote(t){
  }
  if(id==='multiSelect')return cardMode||more.length?['退出多选','清空选择并退出多选，绘制模式会恢复之前的工具。']:['多选笔迹','单击底稿上的笔迹或右侧卡片，批量锁定、复制或删除。'];
  if(id==='routeSnake')return ['弓形','切换逐行交替方向的书写路径预览，保留单字笔顺。不会修改 G-code 导出设置。'];
- if(id==='paperBtn')return ['更改纸张大小',mode==='edit'?'按实物设置本页宽高，书写区保持原来的毫米位置。':'返回编辑模式后可设置当前页的纸张宽高。'];
- if(id==='applyPaper')return text==='新建'?['新建空白底稿','按指定宽高新建一页空白底稿。']:['应用纸张大小','更新本页尺寸并清除本页原点，请重新核对位置。'];
+ if(id==='paperBtn')return ['更改纸张大小',mode==='edit'?(settings.fitInk?'按比例调整位置、字号、间距和绘迹，居中保留留白。':'按实物设置本页宽高，书写区保持原来的毫米位置。'):'返回编辑模式后可设置当前页的纸张宽高。'];
+ if(id==='applyPaper')return text==='新建'?buttonNotes['新建工程']:['应用纸张大小','更新本页尺寸并清除本页原点，请重新核对位置。'];
  if(text==='取消'&&dlg?.querySelector('#paperWidth'))return ['取消','关闭纸张设置，保留当前底稿和尺寸。'];
  if(id==='lockBlock'&&pendingBox)return ['锁定书写区','输入文字后即可锁定这个书写区。'];
  if(t.matches('button[data-block]')){

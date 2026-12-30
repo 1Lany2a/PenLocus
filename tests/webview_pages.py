@@ -412,6 +412,38 @@ def exercise(folder):
             assert js("JSON.stringify(options)===originalOptions")
             js("$('modes').firstChild.click();true")
             wait_for("routeLayer.hidden && !inkOnly && $('routeSnake').hidden")
+            js("window.lastRoute=routeLayer.firstChild;setPreviewLayer('route');true")
+            assert js("!routeLayer.hidden && routeLayer.firstChild===lastRoute")
+            js("""switchPreview();
+                window.saveGeometry=()=>['savePair','save','saveAs','preview'].map(id=>{
+                  const r=$(id).getBoundingClientRect();return [r.x,r.width]
+                });
+                window.hoverSave=(id,event='pointerenter')=>{
+                  $(id).dispatchEvent(new PointerEvent(event));
+                  saveGeometry();
+                  $('savePair').getAnimations({subtree:true}).forEach(a=>a.finish());
+                  return saveGeometry()
+                };true""")
+            initial = js("saveGeometry()")
+            expanded = js("hoverSave('savePair')")
+            swapped = js("hoverSave('saveAs')")
+            assert expanded[1] == initial[1] and expanded[3] == initial[3]
+            assert expanded[0] == swapped[0] and swapped[3] == initial[3]
+            assert swapped[2][1] == initial[1][1] and swapped[1][1] == expanded[2][1]
+            assert js("hoverSave('save')") == expanded
+            assert js("hoverSave('savePair','pointerleave')")[1] == initial[1]
+            js("$('files').click();true")
+            assert js("""[...document.querySelectorAll('dialog[open] .choice')].map(b=>b.dataset.action).join(',')
+                      ==='导入 PDF,打开工程,新建工程,导出,清除所有笔迹,保存,另存为'""")
+            assert js("settings.keys.save==='Ctrl+S' && settings.keys.saveAs==='Ctrl+Shift+S'")
+            js("""window.oldData=serialize();window.oldOrigins=JSON.stringify(anchors);
+                document.querySelector('dialog[open] [data-action="清除所有笔迹"]').click();true""")
+            wait_for("pages.flat().length===0 && JSON.stringify(anchors)===oldOrigins")
+            js("travel(true);true")
+            assert js("serialize()===oldData")
+            js("paperDialog(true);$('applyPaper').click();true")
+            wait_for("!busy && pages.length===1 && !pages[0].length && !$('savePair').classList.contains('named')")
+            assert js("getComputedStyle($('saveAs')).visibility==='hidden'")
         except Exception as exc:
             errors.append(exc)
         finally:

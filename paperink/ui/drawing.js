@@ -318,14 +318,24 @@ function cleanLine(line){
  }
  return out
 }
-function strokeSVG(b,active){
- const picked=active&&mode==='edit'&&chosen(b);
- const color=picked?'#2166c2':'#1d304c';
+// Drawing edits replace path arrays. Panning, selection and positioning reuse them.
+const drawingShapes=new WeakMap();
+function localShape(lines){
+ const cached=drawingShapes.get(lines);
+ if(cached)return cached;
  let path='',dots='';
- for(const line of b.paths){
+ for(const line of lines){
   if(line.length===1)dots+='<circle cx="'+line[0][0]+'" cy="'+line[0][1]+'" r=".135"/>';
   else path+='M'+line.join(' ')
  }
+ const shape={path,dots};
+ drawingShapes.set(lines,shape);
+ return shape
+}
+function strokeSVG(b,active){
+ const picked=active&&mode==='edit'&&chosen(b);
+ const color=picked?'#2166c2':'#1d304c';
+ const {path,dots}=localShape(b.paths);
  const shape='<path d="'+path+'" stroke="'+color+'" stroke-linejoin="round" stroke-linecap="round" stroke-width=".43" fill="none"/>';
  return '<g transform="translate('+b.x+' '+b.y+')" fill="'+color+'">'+shape+dots+
   (picked?'<rect x="-1" y="-1" width="'+(b.w+2)+'" height="'+(b.h+2)+'" fill="#387bdf12" stroke="'+color+'" stroke-dasharray="4 3" vector-effect="non-scaling-stroke"/>':'')+'</g>'

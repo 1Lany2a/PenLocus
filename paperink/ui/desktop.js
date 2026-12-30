@@ -1,10 +1,10 @@
 'use strict';
 
 // Native dialogs own all paths. The bridge exchanges only data and document revisions.
-let options={}, busy=false, changed=false;
+let frames={},options={}, busy=false, changed=false;
 const inkCache=new Map();
-const serialize=()=>JSON.stringify({pages:committedPages(),anchors,sizes,options});
-const payload=()=>({version:source.version,page:page+1,pages:committedPages(),anchors,sizes,options});
+const serialize=()=>JSON.stringify({pages:committedPages(),anchors,sizes,frames,options});
+const payload=()=>({version:source.version,page:page+1,pages:committedPages(),anchors,sizes,frames,options});
 
 const fontRevision=()=>[settings.autoFallback,settings.fallbackLimit,fonts.length].join();
 function refreshFontLayouts(){
@@ -97,23 +97,32 @@ function openDocument(op,args={}){
   setCardMode(false);textDefaults=newTextDefaults();cardLimit=100;lastProblem="";$('canvasWarning').classList.remove('visible');
   pendingBox=null;previousPaper?.remove();previousPaper=null;
   source={version:data.version,images:new Map(),blank:data.blank,fontErrors:data.fontErrors};
-  sizes=data.sizes;pages=data.pages;anchors=data.anchors;page=data.first;
+  frames=data.frames||{};sizes=data.sizes;pages=data.pages;anchors=data.anchors;page=data.first;
   options=data.options;
   if(op!=='open')applyExportDefaults();
   fonts=data.fonts;seq=data.nextId-1;
   selected=pivot=copy=anchor=priorSelection=null;
   more=[];undo=[];redo=[];lastKey='';mode='edit';inkOnly=false;
   panX=panY=zoom=0;view.scrollLeft=view.scrollTop=0;
-  $('fileName').textContent=data.name;
-  saved=serialize();inkCache.clear();waiting.clear();render()
+  $('fileName').textContent=data.project||data.name;
+  $('savePair').classList.remove('swap','over');
+  $('savePair').classList.toggle('named',!!data.project);
+  saved=serialize();inkCache.clear();waiting.clear();routeCache.clear();
+  for(const b of pages[page]){
+   const ink=data.initialInk?.[b.id];
+   if(ink)inkCache.set(b.id,{...ink,x:b.x,y:b.y})
+  }
+  render()
  })
 }
-function save(){
+function save(saveAs=false){
  if(pendingBox)select(null);
  if(!source||mode==='anchor')return;
  perform(async()=>{
-  const snapshot=serialize(),result=await requestNative('save',{...payload(),returnFallbacks:true});
+  const snapshot=serialize(),result=await requestNative('save',{...payload(),saveAs,returnFallbacks:true});
   if(!result)return;
+  $('fileName').textContent=result.name;
+  $('savePair').classList.add('named');
   if(serialize()===snapshot){
    for(const items of pages)for(const b of items){
     if(!b.kind)rememberFallbacks(b,result.fallbacks[b.id])
@@ -152,7 +161,7 @@ function watchPages(col){
 // Keep geometry outside undo history and discard late results after every edit.
 const waiting=new Set();
 let layoutTimer,computing=false;
-function inkKey({locked,...geometry}){
+function inkKey(geometry){
  return JSON.stringify([fontRevision(),geometry])
 }
 function rememberFallbacks(block,chain){
@@ -181,12 +190,13 @@ async function typeset(){
  computing=true;
  try{
   if(!blocks.length)return;
-  const results=await requestNative('layout',{page:i+1,version:ctx.version,size,blocks});
+  const menuIds=i===page?group().map(b=>b.id):[];
+  const results=await requestNative('layout',{page:i+1,version:ctx.version,size,blocks,menuIds});
   if(ctx!==source||size!==sizes[i]||policy!==fontRevision())return;
   blocks.forEach((b,n)=>{
    const key=inkKey(b),live=pages[i].find(x=>x.id===b.id);
    if(!live||key!==inkKey(live))return;
-   inkCache.set(b.id,{...results[n],key,x:b.x,y:b.y});
+   inkCache.set(b.id,{...results[n],deferred:!menuIds.includes(b.id),key,x:b.x,y:b.y});
    const skipped=results[n].skippedFonts||[];
    const seen=ctx.skippedFonts??=new Set();
    const fresh=skipped.filter(index=>!seen.has(index));
@@ -257,7 +267,16 @@ function drawInk(b,ink=currentInk(b)||(mode==='edit'&&b.text?inkCache.get(b.id):
  return '<g transform="translate('+(b.x-ink.x)+' '+(b.y-ink.y)+')"><path d="'+ink.path+'" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width=".43"/>'+dots+'</g>'
 }
 
-$('save').onclick=save;
+const measure=$('save').cloneNode(true);
+measure.removeAttribute('id');measure.classList.add('saveMeasure');measure.inert=true;
+$('savePair').append(measure);
+$('saveAs').onpointerenter=()=>$('savePair').classList.add('swap');
+const pair=$('savePair');
+pair.onpointerenter=()=>pair.classList.add('over');
+pair.onpointerleave=()=>pair.classList.remove('over','swap');
+$('save').onpointerenter=()=>pair.classList.remove('swap');
+$('save').onclick=()=>save();
+$('saveAs').onclick=()=>save(true);
 
 function sampleDrawing(data){
  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');
@@ -391,17 +410,16 @@ $('files').onclick=()=>{
  const d=dialog('文件',col(
   choice('doc','导入 PDF','选择 PDF 作为新底稿',()=>{d.close();loadDocument('import')}),
   choice('folder','打开工程','读取 .plx 和配套底稿',()=>{d.close();loadDocument('open')}),
-  choice('code','导入 G-code','按 XY 坐标将落笔轨迹添加到本页',()=>{d.close();importGcode()}),
-  choice('doc','空白底稿','选择纸张大小并新建一页',()=>{d.close();paperDialog(true)}),
-  choice('roll','新建填写层','保留底稿，清空所有笔迹和原点',()=>{
-   d.close();
-   if(blocked(pages.flat()))return;
-   if(pendingBox||cardMode)select(null);
-   const confirm=dialog('清空填写层？',col('将清除全部页面的文本、绘迹和原点。',row(btn('取消',()=>confirm.close()),btn('清除',()=>{
-    confirm.close();record();pages=pages.map(()=>[]);anchors=pages.map(()=>null);
-    mode='edit';more=[];pivot=selected=copy=null;render()
-   },true))))
-  })
+  choice('add','新建工程','选择纸张大小并替换当前工程',()=>{d.close();paperDialog(true)}),
+  choice('down','导出','选择页面与文件格式',()=>{d.close();$('export').click()}),
+  choice('roll','清除所有笔迹','保留工程、底稿和原点，可撤销',()=>{
+   d.close();finishPolyline(true);select(null);record();
+   pages=pages.map(()=>[]);inkCache.clear();
+   mode='edit';more=[];pivot=selected=copy=null;render()
+  }),
+  el('div','saveCards',
+   choice('save','保存','保存当前工程',()=>{d.close();save()}),
+   choice('saveAs','另存为','保存为新工程',()=>{d.close();save(true)}))
  ))
 };
 let exportNumbers=[];

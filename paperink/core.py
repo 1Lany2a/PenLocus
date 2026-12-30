@@ -66,7 +66,7 @@ FONT_COLLECTION_SCHEMA = "paperink.favorite-font-collection/1"
 FONT_MEMBER_SCHEMA = "paperink.favorite-font-member/1"
 # Keep only the active handwriting templates in memory. Frozen project layouts
 # already carry their own geometry and never need the template again.
-FONT_CACHE_LIMIT = 2
+FONT_CACHE_LIMIT = 3
 POSITION_TOLERANCE_MM = 0.001
 
 
@@ -537,7 +537,7 @@ class FillItem:
     @staticmethod
     def validate_simulation(settings):
         limits = {"variant_rate": (0, 100), "vertical": (0, 100), "rate": (0, 100), "strength": (0, 100),
-                  "pair": (0, 100), "swap": (0, 100), "height": (25, 75), "gap": (0, 5)}
+                  "pair": (0, 100), "swap": (0, 100), "height": (25, 75), "gap": (0, 5), "stroke_scale": (.001, 1000)}
         if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct"}:
             raise PaperInkError("手写模拟参数无效")
         if not isinstance(settings.get("correct", False), bool):
@@ -716,6 +716,12 @@ class Document:
         if size != original and (min(size) < 6 or max(size) > 2000):
             raise PaperInkError("纸张宽高须在 6–2000 mm 之间")
         return size
+
+    def checked_frames(self, frames):
+        if not isinstance(frames, dict) or any(not isinstance(k, str) or not re.fullmatch(r"[1-9][0-9]{0,8}", k)
+                                               or int(k) > self.page_count for k in frames):
+            raise PaperInkError("纸张适配记录无效")
+        return {k: self.paper_size(size, self.pdf_page_sizes_mm[int(k)-1]) for k, size in frames.items()}
 
     def checked_sizes(self, sizes):
         if not isinstance(sizes, list) or len(sizes) != self.page_count:
@@ -1403,6 +1409,7 @@ class Document:
             schema = DRAWING_SCHEMA
         return {
             **({"drawings_by_page": drawings} if drawings else {}),
+            **({"fit_frames": self.fit_frames} if getattr(self, "fit_frames", {}) else {}),
             "schema": schema,
             **({"pdf_page_sizes_mm": copy.deepcopy(self.pdf_page_sizes_mm)} if schema in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA) else {}),
             "pdf_sha256": self.pdf_sha256, "page_count": self.page_count,
@@ -1481,6 +1488,7 @@ class Document:
         doc = cls(pdf_path, catalog, source_bytes=source_bytes)
         if project.get("page_count") != doc.page_count:
             raise PaperInkError("工程页数与 PDF 不一致，禁止套用")
+        doc.fit_frames = doc.checked_frames(project.get("fit_frames", {}))
         recorded_catalog = project.get("catalog_sha256")
         if recorded_catalog != catalog.source_sha256 and recorded_catalog not in catalog.compatible_project_sha256s:
             raise PaperInkError("字体资产版本与工程保存时不同，禁止静默替换字形")
@@ -1531,7 +1539,8 @@ class Document:
                     raise PaperInkError("绘迹页号无效")
                 page = int(key)
                 doc._check_page(page)
-                doc.drawings[page] = checked_drawings(records, doc.page_sizes_mm[page-1], seen)
+                doc.drawings[page] = checked_drawings(records, doc.page_sizes_mm[page-1], seen,
+                                                      precision=12 if key in doc.fit_frames else 3)
         for key, data in project.get("calibrations", {}).items():
             page = int(key)
             doc._check_page(page)
