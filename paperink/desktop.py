@@ -335,14 +335,18 @@ class Session:
         if not original or not original.locked or original.layout_state != "valid":
             return
         # Never take coordinates from the browser or trust a project checksum alone.
-        old_lines = [] if lines is not None else None
-        data = doc._layout(item, lines=old_lines, legacy=True)
-        if (data["state"] == "valid" and data == original.layout
-                and digest_obj(original.layout) == original.layout_sha256):
-            item.layout, item.layout_state = data, "valid"
-            item.layout_sha256 = digest_obj(data)
-            if lines is not None:
-                lines.extend(old_lines)
+        if digest_obj(original.layout) != original.layout_sha256:
+            return
+        # Verify both the original full drafts and the earlier em-centred substitutions.
+        for compatibility in ({"legacy": True}, {"em_center": True}):
+            old_lines = [] if lines is not None else None
+            data = doc._layout(item, lines=old_lines, **compatibility)
+            if data["state"] == "valid" and data == original.layout:
+                item.layout, item.layout_state = data, "valid"
+                item.layout_sha256 = digest_obj(data)
+                if lines is not None:
+                    lines.extend(old_lines)
+                return
 
     def layout_key(self, doc, item, block, policy):
         return digest_obj([item.to_dict(), block.get("fallbacks", []), policy,

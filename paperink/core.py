@@ -901,7 +901,7 @@ class Document:
         item.layout_state = problems["state"]
         item.layout_sha256 = digest_obj(problems)
 
-    def _layout(self, item: FillItem, *, lines=None, legacy=False) -> dict:
+    def _layout(self, item: FillItem, *, lines=None, legacy=False, em_center=False) -> dict:
         """Typeset once in page mm. Optionally report cursor boxes to the editor."""
         base = item.font_size_mm / 6.85
         left, top, w, h = item.x_mm, item.y_mm, item.width_mm, item.height_mm
@@ -1132,7 +1132,8 @@ class Document:
                     if pending and len(placements) == pending[0] + pending[1]:
                         first, count, shift, strike_seed, mistakes = pending
                         group = placements[first:]
-                        draft = corrected_strokes(group, shift, strike_seed, item.simulation, mistakes, legacy=legacy)
+                        draft = corrected_strokes(group, shift, strike_seed, item.simulation, mistakes,
+                                                  legacy=legacy, em_center=em_center)
                         lead = group[0]
                         lead["correction_count"] = count
                         lead["strokes_mm"] = draft + lead["strokes_mm"]

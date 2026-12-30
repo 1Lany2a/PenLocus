@@ -675,6 +675,29 @@ class DesktopTests(TestCase):
         item.simulation["rate"] = 100
         self.assertEqual(set(correction_choices(item)), set(offsets))
 
+    def test_substitutions_follow_rewrite_height(self):
+        from paperink.variation import corrected_strokes
+        other = self.catalog._font(self.session.keys[0])["variants"]["二"][0]
+        glyph = dict(origin_mm=[20, 10], scale=1, bounds_mm=[20, 14, 25, 18],
+                     strokes_mm=[[[20, 14], [25, 18]]])
+        for power in (1, 38, 39, 76, 77, 100):
+            draft = corrected_strokes([glyph], 6, 84, {"strength": power}, [(other, 5)])
+            ys = [y for line in draft[:-1] for _, y in line]
+            self.assertAlmostEqual((min(ys) + max(ys)) / 2, 16, places=5)
+            self.assertAlmostEqual(draft[-1][0][1], 16, places=5)
+
+    def test_locked_em_center_project(self):
+        self.block.update(text="一二", locked=True, simulation=dict(correct=True, rate=100, pair=100, swap=100))
+        doc = self.session.snapshot(self.state)
+        item = doc.fills(1)[0]
+        item.layout = doc._layout(item, em_center=True)
+        item.layout_state = "valid"
+        item.layout_sha256 = core.digest_obj(item.layout)
+        self.assertNotEqual(item.layout, doc._layout(item))
+        doc.save_project(self.root / "output.plx", self.root / "output.pdf")
+        self.state = dict(self.call("open"), page=1)
+        self.assertEqual(self.session.snapshot(self.state).preview_paths(1), doc.preview_paths(1))
+
     def test_transpose_draft_only(self):
         self.block.update(text="一二三十", simulation=dict(correct=True, rate=100, pair=100, swap=100))
         with patch.object(core, "corrected_strokes", wraps=core.corrected_strokes) as render:
