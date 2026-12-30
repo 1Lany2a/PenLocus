@@ -302,8 +302,10 @@ def exercise(folder):
                 batch({fallbacks:[]});window.pendingLayout=!currentInk(selectedItem());toggleLock();true""")
             assert js("pendingLayout")
             wait_for("!busy && selectedItem().locked && selectedItem().fallbacks.join(',')==='1,2,4'")
+            assert js("$('lockBlock').querySelector('path').getAttribute('d')===paths.unlock")
             js("travel(true);true")
             assert js("!selectedItem().locked && !selectedItem().fallbacks.length")
+            assert js("$('lockBlock').querySelector('path').getAttribute('d')===paths.lock")
             js("travel(false);settings.fallbackLimit=1;refreshFontLayouts();true")
             wait_for("currentInk(selectedItem())?.fallbacks.length===3 && !!$('fallback2')")
             assert js("selectedItem().locked && !layout(selectedItem()).overflow")
@@ -336,7 +338,16 @@ def exercise(folder):
             wait_for("group().length===2 && visibleCards().length===2")
             js("multiButton.click();true")
             wait_for("!selected && $('size').value==='7' && !$('text')")
-            js("""setDrawing(true);dashed=false;commitStroke('pen',[[[10,120],[40,120]]]);
+            js("""window.ctrlAll=(target=view)=>!target.dispatchEvent(new KeyboardEvent('keydown',
+                {key:'a',code:'KeyA',ctrlKey:true,bubbles:true,cancelable:true}));true""")
+            assert js("ctrlAll() && cardMode && group().length===2 && group().every(b=>!b.kind)")
+            assert js("ctrlAll() && group().length===2")
+            js("select(firstBox);true")
+            assert js("!ctrlAll($('text')) && !ctrlAll($('size')) && group().length===1")
+            js("select(null);true")
+            js("""setDrawing(true);dashed=false;commitStroke('pen',[[[10,120],[40,120]]]);true""")
+            assert js("ctrlAll() && cardMode && group().length===2 && group().every(b=>b.kind)")
+            js("""select(null);
                 $('brush-eraser').click();multiButton.click();clickAt(20,120);true""")
             wait_for("$('title').textContent==='Edit strokes' && brush==='pick' && cardMode && group().length===1")
             js("visibleCards()[0].click();true")
@@ -424,9 +435,16 @@ def exercise(folder):
                   $('savePair').getAnimations({subtree:true}).forEach(a=>a.finish());
                   return saveGeometry()
                 };true""")
+            window.resize(1380, 880)
+            wait_for("innerWidth>1050")
             initial = js("saveGeometry()")
             expanded = js("hoverSave('savePair')")
+            icon_x = js("$('saveAs').querySelector('.ico').getBoundingClientRect().x")
             swapped = js("hoverSave('saveAs')")
+            assert js("$('saveAs').querySelector('.ico').getBoundingClientRect().x") == icon_x
+            assert js("""(()=>{const label=$('saveAs').querySelector('.txt');
+                return label.offsetWidth>0 && (label.scrollWidth<=label.clientWidth &&
+                    label.getBoundingClientRect().right<=$('saveAs').getBoundingClientRect().right-3)})()""")
             assert expanded[1] == initial[1] and expanded[3] == initial[3]
             assert expanded[0] == swapped[0] and swapped[3] == initial[3]
             assert swapped[2][1] == initial[1][1] and swapped[1][1] == expanded[2][1]
@@ -441,6 +459,19 @@ def exercise(folder):
             wait_for("pages.flat().length===0 && JSON.stringify(anchors)===oldOrigins")
             js("travel(true);true")
             assert js("serialize()===oldData")
+            js("ctrlSave();true")
+            wait_for("!busy && saved===serialize()")
+            assert js("hoverSave('savePair')[0][1]===saveGeometry()[1][1]")
+            js("hoverSave('savePair','pointerleave');openDocument('open');true")
+            wait_for("!busy && $('savePair').classList.contains('named') && saved===serialize()")
+            js("hoverSave('savePair');true")
+            assert js("getComputedStyle($('saveAs')).visibility==='hidden'")
+            js("hoverSave('savePair','pointerleave');$('files').click();true")
+            js("""document.querySelector('dialog[open] [data-action="清除所有笔迹"]').click();true""")
+            js("hoverSave('savePair');true")
+            assert js("getComputedStyle($('saveAs')).visibility==='visible'")
+            js("travel(true);hoverSave('savePair','pointerleave');hoverSave('savePair');true")
+            assert js("saved===serialize() && getComputedStyle($('saveAs')).visibility==='hidden'")
             js("paperDialog(true);$('applyPaper').click();true")
             wait_for("!busy && pages.length===1 && !pages[0].length && !$('savePair').classList.contains('named')")
             assert js("getComputedStyle($('saveAs')).visibility==='hidden'")

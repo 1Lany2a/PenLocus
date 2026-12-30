@@ -111,21 +111,26 @@ html[lang=en] #desk .line>button{white-space:normal}
 #desk .saveCards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 #desk .saveCards .choice{gap:7px;padding:10px}
 #desk .saveCards svg:last-child{display:none}
-#desk #savePair{display:flex;align-items:center;position:relative;--compact:34px;--extra:40px}
+#desk #savePair{display:flex;align-items:center;position:relative;--compact:30px;--extra:36px}
 #desk #savePair .saveMeasure{visibility:hidden;pointer-events:none;flex:none}
 #desk #savePair :where(button:not(.saveMeasure)){position:absolute;right:0;overflow:hidden;white-space:nowrap;padding-inline:0;min-inline-size:0;gap:5px;width:100%}
 #desk #savePair .ico{flex:none}
 #desk #savePair .txt{white-space:nowrap;overflow:hidden}
-#desk #savePair #saveAs{right:calc(100% - 14px);width:var(--compact);opacity:0;visibility:hidden}
-#desk #savePair.named.over{padding-left:var(--extra)}
-#desk #savePair.named.over #saveAs{right:calc(100% - var(--compact));visibility:visible;opacity:1}
-#desk #savePair.named.over #save{width:calc(100% - var(--extra))}
-#desk #savePair.named.swap.over #saveAs{width:calc(100% - var(--extra));right:var(--extra)}
-#desk #savePair.named.swap.over #save{width:var(--compact)}
-#desk #savePair:not(.swap) #saveAs .txt,#desk #savePair.swap #save .txt{display:none}
+#desk #savePair #saveAs .txt{font-size:12px}
+#desk #savePair #saveAs{
+ left:calc(14px - var(--compact));right:auto;width:var(--compact);opacity:0;visibility:hidden;
+ display:grid;grid-template-columns:calc(var(--compact) - 2px) max-content;
+ justify-content:start;justify-items:center;gap:0
+}
+#desk #savePair.named.dirty.over{padding-left:var(--extra)}
+#desk #savePair.named.dirty.over #saveAs{left:0;visibility:visible;opacity:1}
+#desk #savePair.named.dirty.over #save{width:calc(100% - var(--extra))}
+#desk #savePair.named.dirty.swap.over #saveAs{width:calc(100% - var(--extra))}
+#desk #savePair.named.dirty.swap.over #save{width:var(--compact)}
+#desk #savePair.swap #save .txt{display:none}
 @media(prefers-reduced-motion:no-preference){
  #desk #savePair{transition:padding-left .18s var(--pv-ease)}
- #desk #savePair button{transition:width .18s var(--pv-ease),right .18s var(--pv-ease),opacity .16s,visibility .16s,background .16s}
+ #desk #savePair button{transition:width .18s var(--pv-ease),left .18s var(--pv-ease),opacity .16s,visibility .16s,background .16s}
 }
 @media(max-width:910px){#desk #savePair{--compact:28px;--extra:32px}}
 #desk .choice small{font-size:12px;color:var(--pv-muted)}

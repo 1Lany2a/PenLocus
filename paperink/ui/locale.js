@@ -461,7 +461,7 @@ const localeUI=(()=>{
   "恢复最大化之前的窗口大小和位置。": "Restore the previous size and position.",
   "将域笔扩展到当前屏幕的可用区域，保留任务栏。": "Expand the window to the available desktop.",
   "清空选择并退出多选，绘制模式会恢复之前的工具。": "Clear the selection and restore the previous drawing tool.",
-  "单击底稿上的笔迹或右侧卡片，批量锁定、复制或删除。": "Click items on the page or in the list to lock, copy or delete them together.",
+  "单击笔迹或卡片进行多选。按 Ctrl+A 全选本页书写区或绘迹。": "Click items or cards to select several. Press Ctrl+A to select all text boxes or drawings on this page.",
   "按实物设置本页宽高，书写区保持原来的毫米位置。": "Match this sheet to your paper. Ink stays at the same millimeter coordinates.",
   "返回编辑模式后可设置当前页的纸张宽高。": "Return to editing to change the paper size.",
   "选择这款字体进行对比，预览不会更改正文。": "Preview this font without changing the document.",

@@ -168,7 +168,7 @@ function toggleLock(){
 }
 function lockButton(){
  const locked=!!selected&&group().every(b=>b.locked);
- const button=ib('lockBlock',locked?'lock':'unlock',locked?'解锁笔迹':'锁定笔迹',toggleLock);
+ const button=ib('lockBlock',locked?'unlock':'lock',locked?'解锁笔迹':'锁定笔迹',toggleLock);
  button.dataset.action=button.getAttribute('aria-label');
  button.setAttribute('aria-pressed',String(locked));
  button.disabled=!!pendingBox||!selected;
@@ -1138,6 +1138,10 @@ function fadeProperties(content){
   id:'propertiesIn',duration:190,delay:115,fill:'backwards',easing:'ease-out'
  })
 }
+function selectPageItems(items){
+ const [lead,...others]=items.map(item=>item.id);
+ select(lead??null,others,lead??null,items.length>0)
+}
 // Keep the header mounted. Only the scope and selection change between lists.
 function panelActions(host){
  if(host.panelActions)return host.panelActions;
@@ -1146,9 +1150,8 @@ function panelActions(host){
  const del=ib('delete','trash','删除笔迹',remove);
  const all=ib('selectAllStrokes','all','全选',()=>{
   const {ordered}=bar.scope;
-  const ids=ordered.every(chosen)?[]:ordered.map(b=>b.id);
-  const lead=ids.shift()??null;
-  select(lead,ids,lead,true)
+  if(ordered.every(chosen))select(null,[],null,true);
+  else selectPageItems(ordered)
  });
  const multi=ib('multiSelect','multi','多选笔迹',()=>{
   if(cardMode||more.length){select(null);return}
@@ -1167,8 +1170,9 @@ function panelActions(host){
   lock.inert=!many&&!drawOnly&&!singleText;
   lock.disabled=!!pendingBox||!items.length;
   if(lock.getAttribute('aria-pressed')!==String(locked)){
-   lock.replaceChildren(icon(locked?'lock':'unlock'));
+   lock.replaceChildren(icon(locked?'unlock':'lock'));
    lock.dataset.action=locked?'解锁笔迹':'锁定笔迹';
+   label(lock,lock.dataset.action);
    lock.setAttribute('aria-pressed',String(locked))
   }
   all.inert=!many;
@@ -1698,14 +1702,18 @@ document.addEventListener('keydown',e=>{
   if(mode==='anchor')exitAnchor();else if(mode==='preview')switchPreview();else{document.activeElement?.blur();select(null);setTool('pick');if(innerWidth<=740){sideOpen=false;$('inspect').hidden=true;rememberPanels()}}return
  }
  if(e.target.matches('input,textarea,select,summary'))return;
+ if(ctrl&&k==='a'&&!e.shiftKey&&!e.altKey&&!e.target.isContentEditable){
+  e.preventDefault();
+  if(mode==='edit'&&!e.repeat)afterPolyline(()=>{
+   discardPending();
+   selectPageItems(readingOrder().filter(item=>!!item.kind===drawing))
+  });
+  return
+ }
  if(k==='pageup'||k==='pagedown'){e.preventDefault();if(mode!=='anchor')go(page+(k==='pageup'?-1:1));return}
  if(mode!=='edit')return;
  let b=selectedItem();
  if(ctrl){
-  if(k==='a'&&(drawing||cardMode)){
-   e.preventDefault();const ids=pages[page].filter(b=>!!b.kind===drawing).map(b=>b.id);
-   const lead=ids.shift()??null;select(lead,ids,lead,cardMode)
-  }
   if(k==='z'||k==='y'){e.preventDefault();travel(k==='z'&&!e.shiftKey)}
   if(k==='c'&&b){e.preventDefault();copyBlocks()}
   if(k==='v'&&copy){e.preventDefault();duplicate(copy)}

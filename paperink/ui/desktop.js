@@ -64,6 +64,8 @@ for(const edge of ['n','s','e','w','ne','nw','se','sw']){
 }
 function dirtyLabel(){
  const dirty=serialize()!==saved;
+ pair.classList.toggle('dirty',dirty);
+ if(!dirty)pair.classList.remove('swap');
  if(changed!==dirty){
   changed=dirty;
   requestNative('dirty',dirty).catch(()=>toast('未能更新关闭提示，请及时保存'))

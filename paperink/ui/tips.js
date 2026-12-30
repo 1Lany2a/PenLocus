@@ -151,7 +151,7 @@ function controlNote(t){
  if(text==='导出 PDF（仅笔迹）')return [text,'每个选中页单独保存为 PDF，只包含新增文本和绘迹。'];
  if(text==='导出 PDF')return [text,'可合并或逐页保存。表单与批注只保留可见外观，不可继续编辑。'];
  if(text==='导出 G-code')return [text,'逐页确认未标定的原点，校对后每页保存一个 G-code 文件。'];
- if(id==='selectAllStrokes')return t.getAttribute('aria-pressed')==='true'?['取消全选','清空全部勾选，保持多选模式。']:['全选','选中当前列表的全部笔迹，包括尚未展开的卡片。'];
+ if(id==='selectAllStrokes')return t.getAttribute('aria-pressed')==='true'?['取消全选','清空全部勾选，保持多选模式。']:['全选','选中当前列表的全部笔迹，包括尚未展开的卡片。','Ctrl + A'];
  if(id==='brush-eraser')return ['橡皮','单击或拖动擦除未锁定的绘迹，在右侧滚动调节半径。'];
  if(id==='brush-polyline')return ['折线','左键逐点连接，右键或点击纸外结束，Esc 取消。'];
  if(id.startsWith('brush-')){
@@ -169,7 +169,7 @@ function controlNote(t){
   const n=Number(t.lastElementChild.textContent);
   return ['第 '+n+' 页','切换到第 '+n+' 页，查看该页的 '+(pages[n-1]?.length||0)+' 项笔迹。']
  }
- if(id==='multiSelect')return cardMode||more.length?['退出多选','清空选择并退出多选，绘制模式会恢复之前的工具。']:['多选笔迹','单击底稿上的笔迹或右侧卡片，批量锁定、复制或删除。'];
+ if(id==='multiSelect')return cardMode||more.length?['退出多选','清空选择并退出多选，绘制模式会恢复之前的工具。']:['多选笔迹','单击笔迹或卡片进行多选。按 Ctrl+A 全选本页书写区或绘迹。'];
  if(id==='routeSnake')return ['弓形','切换逐行交替方向的书写路径预览，保留单字笔顺。不会修改 G-code 导出设置。'];
  if(id==='paperBtn')return ['更改纸张大小',mode==='edit'?(settings.fitInk?'按比例调整位置、字号、间距和绘迹，居中保留留白。':'按实物设置本页宽高，书写区保持原来的毫米位置。'):'返回编辑模式后可设置当前页的纸张宽高。'];
  if(id==='applyPaper')return text==='新建'?buttonNotes['新建工程']:['应用纸张大小','更新本页尺寸并清除本页原点，请重新核对位置。'];
