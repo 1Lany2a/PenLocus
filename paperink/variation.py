@@ -267,7 +267,7 @@ def half_written(strokes, fraction=.5):
     return prefix
 
 
-def corrected_strokes(group, shift, seed, settings, mistakes, *, legacy=False):
+def corrected_strokes(group, shift, seed, settings, mistakes, *, legacy=False, em_center=False):
     """Write a draft, strike it, then keep the original glyphs as the rewrite."""
     force = settings.get("strength", 50) / 100
     draft, centers, heights = [], [], []
@@ -282,7 +282,11 @@ def corrected_strokes(group, shift, seed, settings, mistakes, *, legacy=False):
             x1, y1, x2, y2 = other.bounds_mm
             factor = scale * min(1, advance / max(.01, x2 - x1), 6.85 / max(.01, y2 - y1))
             dx = ox + (advance * scale - (x1 + x2) * factor) / 2
-            dy = oy + (6.85 * scale - (y1 + y2) * factor) / 2
+            # The font's ink can sit well below its em centre. Match the actual
+            # rewrite, including its seeded vertical movement and local size.
+            _, top, _, bottom = glyph["bounds_mm"]
+            center_y = oy + 6.85 * scale / 2 if em_center else (top + bottom) / 2
+            dy = center_y - (y1 + y2) * factor / 2
             ink = [[(dx + x * factor, dy + y * factor) for x, y in line] for line in other.strokes]
         elif not legacy and len(group) == 1:
             ink = half_written(ink, random.Random(seed).triangular(.4, .6))
