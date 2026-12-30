@@ -26,6 +26,37 @@ def add_test_fonts(catalog):
 
 
 class DesktopTests(TestCase):
+    def test_zero_width_tracking(self):
+        self.block.update(text="一二", gap=1.5, w=18)
+        original = self.layout()
+        self.block.update(text="\ufeff一\u200b\ufeff二\u200b", runs={"2": {"gap": 5, "size": 12}})
+        result = self.layout()
+        self.assertEqual(result["path"], original["path"])
+        self.assertEqual(len(result["lines"]), 1)
+        self.assertEqual(result["lines"][0]["w"], original["lines"][0]["w"])
+        self.assertEqual(result["lines"][0]["z"], 6)
+
+    def test_locked_v120_corrections(self):
+        self.block.update(text="一二三十一二三十", locked=True,
+                          simulation=dict(correct=True, rate=100, pair=100, strength=50, seed=84))
+        doc = self.session.snapshot(self.state)
+        item = doc.fills(1)[0]
+        item.layout = doc._layout(item, legacy=True)
+        item.layout_state = "valid"
+        item.layout_sha256 = core.digest_obj(item.layout)
+        expected = doc.preview_paths(1)
+        self.assertEqual(core.digest_obj(expected)[:12], "d4f15b7b003f")
+        doc.save_project(self.root / "output.plx", self.root / "output.pdf")
+        from paperink.desktop import ink_data
+        for _ in range(2):
+            self.state = dict(self.call("open"), page=1)
+            self.block = self.state["pages"][0][0]
+            self.assertEqual(self.layout()["path"], ink_data(item.layout)["path"])
+            self.assertEqual(self.session.snapshot(self.state).preview_paths(1), expected)
+            self.call("save")
+        self.block["locked"] = False
+        self.assertNotEqual(self.session.snapshot(self.state).preview_paths(1), expected)
+
     def test_fullwidth_indents_and_missing_positions(self):
         self.block["text"] = "一\n\u3000\u3000二\u00a0三\u200b十"
         result = self.layout()

@@ -895,13 +895,13 @@ class Document:
         item.layout_state = problems["state"]
         item.layout_sha256 = digest_obj(problems)
 
-    def _layout(self, item: FillItem, *, lines=None) -> dict:
+    def _layout(self, item: FillItem, *, lines=None, legacy=False) -> dict:
         """Typeset once in page mm. Optionally report cursor boxes to the editor."""
         base = item.font_size_mm / 6.85
         left, top, w, h = item.x_mm, item.y_mm, item.width_mm, item.height_mm
         missing, overflow, placements, content = set(), False, [], []
         page_w, page_h = self.page_sizes_mm[item.page_number - 1]
-        corrections = correction_choices(item)
+        corrections = correction_choices(item, legacy=legacy)
         variant_rate = item.simulation.get("variant_rate", 0)
         previous = {}
         # Group lookups by face so a long mixed paragraph does not churn the two-font cache.
@@ -983,6 +983,9 @@ class Document:
                 if ch in (" ", "\t") and not used:
                     advance = 0
                 before = row[-1][-1] if row else 0
+                if ch in ("\u200b", "\ufeff"):
+                    # Preserve the caret offset and carry the previous tracking through once.
+                    spacing, before, scale = before, 0, 0
                 count, shift, total = 1, 0, advance
                 if glyph and pos in corrections:
                     pair, strike_seed = corrections[pos]
@@ -993,7 +996,9 @@ class Document:
                         if nxt[2] and nxt[0].isalnum() and 2 * pair_width + gap <= limit:
                             count, total = 2, pair_width
                     mistakes = [None]
-                    if count == 2:
+                    if legacy:
+                        mistakes = [None] * count
+                    elif count == 2:
                         # Swap only the draft, keeping the original layout and rewrite intact.
                         pair_glyphs = (glyph, nxt[2])
                         can_swap = ch != nxt[0] and ch.isalpha() and nxt[0].isalpha()
@@ -1010,7 +1015,7 @@ class Document:
                                 count, total, mistakes = 1, advance, [None]
                     elif strike_seed % 2:
                         mistakes[0] = substitute(glyph, strike_seed)
-                    if count == 1 and not mistakes[0] and not any(
+                    if not legacy and count == 1 and not mistakes[0] and not any(
                             a != b for line in glyph.strokes for a, b in zip(line, line[1:])):
                         mistakes[0] = substitute(glyph, strike_seed)
                         if not mistakes[0]:
@@ -1043,7 +1048,7 @@ class Document:
                 origin = left + 0.6 * base
             if advance > limit:
                 overflow = True
-            tallest = max((t[3] for t in row), default=base)
+            tallest = max((t[3] for t in row if t[3]), default=base)
             if lines is not None:
                 lines.append({"a": start, "z": end, "x": origin, "w": advance,
                               "top": y - top, "y": y + tallest * 6.85, "h": tallest * 6.85,
@@ -1121,7 +1126,7 @@ class Document:
                     if pending and len(placements) == pending[0] + pending[1]:
                         first, count, shift, strike_seed, mistakes = pending
                         group = placements[first:]
-                        draft = corrected_strokes(group, shift, strike_seed, item.simulation, mistakes)
+                        draft = corrected_strokes(group, shift, strike_seed, item.simulation, mistakes, legacy=legacy)
                         lead = group[0]
                         lead["correction_count"] = count
                         lead["strokes_mm"] = draft + lead["strokes_mm"]

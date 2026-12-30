@@ -142,7 +142,7 @@ def variation_summary(item):
         round(item.variation_stroke), round(item.variation_bend))
 
 
-def correction_choices(item):
+def correction_choices(item, *, legacy=False):
     """Pick stable UTF-16 positions independently of text wrapping or ink variation."""
     settings = item.simulation
     rate = settings.get("rate", 5)
@@ -156,7 +156,7 @@ def correction_choices(item):
         offset += 2 if ord(char) > 0xffff else 1
     rng = random.Random(f"strike:{item.id}:{settings.get('seed', 71)}")
     count = math.ceil(len(letters) * rate / 100)
-    if count > 1 and len(letters) >= 4 * count:
+    if not legacy and count > 1 and len(letters) >= 4 * count:
         # Reserve two intervening characters without retries or losing any targets.
         slots = sorted(rng.sample(range(len(letters) - 2 * (count - 1)), count))
         letters = [letters[slot + 2 * i] for i, slot in enumerate(slots)]
@@ -267,7 +267,7 @@ def half_written(strokes, fraction=.5):
     return prefix
 
 
-def corrected_strokes(group, shift, seed, settings, mistakes):
+def corrected_strokes(group, shift, seed, settings, mistakes, *, legacy=False):
     """Write a draft, strike it, then keep the original glyphs as the rewrite."""
     force = settings.get("strength", 50) / 100
     draft, centers, heights = [], [], []
@@ -284,13 +284,15 @@ def corrected_strokes(group, shift, seed, settings, mistakes):
             dx = ox + (advance * scale - (x1 + x2) * factor) / 2
             dy = oy + (6.85 * scale - (y1 + y2) * factor) / 2
             ink = [[(dx + x * factor, dy + y * factor) for x, y in line] for line in other.strokes]
-        elif len(group) == 1:
+        elif not legacy and len(group) == 1:
             ink = half_written(ink, random.Random(seed).triangular(.4, .6))
         xs = [x for line in ink for x, _ in line]
         ys = [y for line in ink for _, y in line]
         if not xs:
             return []
         x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+        if legacy:
+            x1, y1, x2, y2 = glyph["bounds_mm"]
         cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
         # The draft is scaled about its own ink bounds, not the font's em square.
         # Keep some adjustment range for flat glyphs such as 一.
