@@ -26,6 +26,16 @@ def add_test_fonts(catalog):
 
 
 class DesktopTests(TestCase):
+    def test_zero_width_tracking(self):
+        self.block.update(text="一二", gap=1.5, w=18)
+        original = self.layout()
+        self.block.update(text="\ufeff一\u200b\ufeff二\u200b", runs={"2": {"gap": 5, "size": 12}})
+        result = self.layout()
+        self.assertEqual(result["path"], original["path"])
+        self.assertEqual(len(result["lines"]), 1)
+        self.assertEqual(result["lines"][0]["w"], original["lines"][0]["w"])
+        self.assertEqual(result["lines"][0]["z"], 6)
+
     def test_fullwidth_indents_and_missing_positions(self):
         self.block["text"] = "一\n\u3000\u3000二\u00a0三\u200b十"
         result = self.layout()

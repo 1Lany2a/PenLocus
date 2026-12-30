@@ -977,6 +977,9 @@ class Document:
                 if ch in (" ", "\t") and not used:
                     advance = 0
                 before = row[-1][-1] if row else 0
+                if ch in ("\u200b", "\ufeff"):
+                    # Preserve the caret offset and carry the previous tracking through once.
+                    spacing, before, scale = before, 0, 0
                 count, shift, total = 1, 0, advance
                 if glyph and pos in corrections:
                     pair, strike_seed = corrections[pos]
@@ -1013,7 +1016,7 @@ class Document:
                 origin = left + 0.6 * base
             if advance > limit:
                 overflow = True
-            tallest = max((t[3] for t in row), default=base)
+            tallest = max((t[3] for t in row if t[3]), default=base)
             if lines is not None:
                 lines.append({"a": start, "z": end, "x": origin, "w": advance,
                               "top": y - top, "y": y + tallest * 6.85, "h": tallest * 6.85,

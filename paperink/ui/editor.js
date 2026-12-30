@@ -968,9 +968,12 @@ function syncFontChain(block){
   };
   const current=fallbacks[slot]??-1;
   const picker=optionPicker('fallback'+slot,'补充字体',entries,current,value=>{
-   if(+value!==current||items.length>1)batch(()=>({fallbacks:choice(+value)}))
+   if(+value<0&&current<0)return;
+   const next=choice(+value);
+   if(group().some(b=>JSON.stringify(b.fallbacks||[])!==JSON.stringify(next)))
+    batch(()=>({fallbacks:next.slice()}))
   },'fallback'+slot+'Options',value=>{
-   const unchanged=value===current&&items.length===1;
+   const unchanged=value===current&&group().length===1;
    clearFontTrial(unchanged);
    if(!unchanged)previewFontChange(blocks=>{
     for(const block of blocks)block.fallbacks=choice(value)
