@@ -472,8 +472,8 @@ class Calibration:
 
 def validate_styles(text, gap, runs, paragraphs):
     """Offsets use UTF-16 units, matching textarea selections on Windows."""
-    if not 0 <= _finite(gap, "字间距") <= 12:
-        raise PaperInkError("字间距应在 0–12 mm 之间")
+    if not 0 <= _finite(gap, "字间距") <= 2000:
+        raise PaperInkError("字间距应在 0–2000 mm 之间")
     if not isinstance(runs, dict) or not isinstance(paragraphs, dict):
         raise PaperInkError("局部格式记录无效")
     if not runs and not paragraphs:
@@ -493,7 +493,7 @@ def validate_styles(text, gap, runs, paragraphs):
                     if not isinstance(value, str) or not value:
                         raise PaperInkError("局部字体无效")
                 else:
-                    lo, hi = {"size": (2, 20), "gap": (0, 12), "line": (2, 40)}[key]
+                    lo, hi = (0 if key == "gap" else .001), 2000
                     if not lo <= _finite(value, key) <= hi:
                         raise PaperInkError("局部排版参数超出范围")
 
@@ -538,10 +538,13 @@ class FillItem:
     def validate_simulation(settings):
         limits = {"variant_rate": (0, 100), "vertical": (0, 100), "rate": (0, 100), "strength": (0, 100),
                   "pair": (0, 100), "swap": (0, 100), "height": (25, 75), "gap": (0, 5), "stroke_scale": (.001, 1000)}
-        if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct"}:
+        if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct", "draft_version"}:
             raise PaperInkError("手写模拟参数无效")
         if not isinstance(settings.get("correct", False), bool):
             raise PaperInkError("随机涂改开关无效")
+        version = settings.get("draft_version", 3)
+        if type(version) is not int or version not in (1, 2, 3):
+            raise PaperInkError("随机涂改版本无效")
         seed = settings.get("seed", 71)
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise PaperInkError("随机涂改种子无效")
@@ -907,6 +910,10 @@ class Document:
         left, top, w, h = item.x_mm, item.y_mm, item.width_mm, item.height_mm
         missing, overflow, placements, content = set(), False, [], []
         page_w, page_h = self.page_sizes_mm[item.page_number - 1]
+        if item.locked:
+            version = item.simulation.get("draft_version")
+            legacy = legacy or version == 1
+            em_center = em_center or version == 2
         corrections = correction_choices(item, legacy=legacy)
         variant_rate = item.simulation.get("variant_rate", 0)
         previous = {}

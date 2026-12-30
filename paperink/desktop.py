@@ -329,7 +329,7 @@ class Session:
 
     def restore_locked(self, doc, item, lines=None):
         """Use the old correction algorithm only when it reproduces the saved ink."""
-        if not item.locked or not item.simulation.get("correct"):
+        if not item.locked or not item.simulation.get("correct") or "draft_version" in item.simulation:
             return
         original = next((i for i in self.doc.fills(item.page_number) if i.id == item.id), None)
         if not original or not original.locked or original.layout_state != "valid":
@@ -342,6 +342,7 @@ class Session:
             old_lines = [] if lines is not None else None
             data = doc._layout(item, lines=old_lines, **compatibility)
             if data["state"] == "valid" and data == original.layout:
+                item.simulation["draft_version"] = 1 if compatibility.get("legacy") else 2
                 item.layout, item.layout_state = data, "valid"
                 item.layout_sha256 = digest_obj(data)
                 if lines is not None:
@@ -502,19 +503,19 @@ class Session:
         blocks = copy.deepcopy(state["pages"][p-1])
         fw, fh = frame
         unit = min(w/fw, h/fh)
-        mx, my = (w-unit*fw)/2, (h-unit*fh)/2
-        if any(b["x"] < mx-.001 or b["y"] < my-.001 or
-               b["x"]+b["w"] > w-mx+.001 or b["y"]+b["h"] > h-my+.001 for b in blocks):
-            # New artwork in a former margin makes the current sheet the reference.
-            frame, fw, fh, unit = [w, h], w, h, 1
+        # Keep the background reference even if ink was added in a side margin.
+        originals = {item.id: item for item in old.fills(p)}
         factor = min(tw/fw, th/fh)/unit
 
         def scale(v):
             return round(_finite(v, "尺寸") * factor, 12)
 
         for b in blocks:
-            b["x"] = max(0, round((b["x"]-w/2)*factor+tw/2, 12))
-            b["y"] = max(0, round((b["y"]-h/2)*factor+th/2, 12))
+            b["x"] = round((b["x"]-w/2)*factor+tw/2, 12)
+            b["y"] = round((b["y"]-h/2)*factor+th/2, 12)
+            if min(b["x"], b["y"]) < -1e-8:
+                raise PaperInkError("缩放后笔迹超出范围，请调整纸张大小")
+            b["x"], b["y"] = max(0, b["x"]), max(0, b["y"])
             for k in ("w", "h", "size", "line", "gap", "dash_pitch", "hatch_pitch"):
                 if k in b:
                     b[k] = scale(b[k])
@@ -522,6 +523,15 @@ class Session:
                 for k in ("paths", "solid_paths"):
                     if k in b:
                         b[k] = [[[scale(x), scale(y)] for x, y in line] for line in b[k]]
+                        # Editing rounds local points. The writer rounds absolute page points.
+                        for line in b[k]:
+                            previous = None
+                            for x, y in line:
+                                point = (round(x, 3), round(y, 3))
+                                absolute = (round(b["x"]+x, 3), round(b["y"]+y, 3))
+                                if previous and (point == previous[0] or absolute == previous[1]):
+                                    raise PaperInkError("缩放后相邻绘迹点在 0.001 mm 精度下重合，请增大纸张")
+                                previous = point, absolute
                 continue
             for styles in (b.get("runs", {}), b.get("paras", {})):
                 for style in styles.values():
@@ -529,6 +539,9 @@ class Session:
                         if key in style:
                             style[key] = scale(style[key])
             sim = b.get("simulation", {})
+            version = originals[f"fill-{b['id']:03d}"].simulation.get("draft_version")
+            if version and b.get("locked"):
+                sim["draft_version"] = version
             if sim.get("correct") or "gap" in sim:
                 sim["gap"] = scale(sim.get("gap", .6))
                 sim["stroke_scale"] = scale(sim.get("stroke_scale", 1))

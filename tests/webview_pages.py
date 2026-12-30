@@ -472,9 +472,23 @@ def exercise(folder):
             assert js("getComputedStyle($('saveAs')).visibility==='visible'")
             js("travel(true);hoverSave('savePair','pointerleave');hoverSave('savePair');true")
             assert js("saved===serialize() && getComputedStyle($('saveAs')).visibility==='hidden'")
-            js("paperDialog(true);$('applyPaper').click();true")
+            js("paperDialog(true,null,[210,297]);$('applyPaper').click();true")
             wait_for("!busy && pages.length===1 && !pages[0].length && !$('savePair').classList.contains('named')")
             assert js("getComputedStyle($('saveAs')).visibility==='hidden'")
+            js("""add(make('',12,12,70,40));typeSample('一');select(selected);
+                batch({size:12,line:20});window.resizeSheet=(w,h)=>{
+                  paperDialog();
+                  const field=id=>document.querySelector('dialog[open] #'+id);
+                  field('paperWidth').value=w;field('paperHeight').value=h;
+                  field('paperWidth').dispatchEvent(new Event('input'));field('applyPaper').click()
+                };resizeSheet(420,594);true""")
+            wait_for("!busy && pw()===420 && $('size').value==='24' && $('line').value==='40'")
+            js("$('sizeUp').click();true")
+            assert js("selectedItem().size===24.5")
+            js("batch({size:6});resizeSheet(105,148.5);true")
+            wait_for("!busy && pw()===105 && $('size').value==='1.5'")
+            js("$('sizeDown').click();true")
+            assert js("selectedItem().size===1")
         except Exception as exc:
             errors.append(exc)
         finally:

@@ -104,8 +104,64 @@ class DesktopTests(TestCase):
             self.assertEqual(self.layout()["path"], ink_data(item.layout)["path"])
             self.assertEqual(self.session.snapshot(self.state).preview_paths(1), expected)
             self.call("save")
-        self.block["locked"] = False
+        original = self.state["sizes"][0]
+        for size in ([148, 210], [297, 420], [215.9, 279.4], [297, 210], original):
+            self.fit_sheet(size)
+            before = self.session.snapshot(self.state).preview_paths(1)
+            self.assertEqual(len(before), 36)
+            self.call("save")
+            self.state = dict(self.call("open"), page=1)
+            self.assertEqual(self.session.snapshot(self.state).preview_paths(1), before)
+        self.assertEqual(before, expected)
+        self.state["pages"][0][0]["locked"] = False
         self.assertNotEqual(self.session.snapshot(self.state).preview_paths(1), expected)
+
+    def fit_sheet(self, size):
+        result = self.session.execute("fitPage", dict(self.state, target=size))
+        self.state.update(pages=[result["blocks"]], frames={"1": result["frame"]},
+                          sizes=[size], anchors=[None])
+
+    def test_fitted_run_metrics(self):
+        self.block.update(text="一二", size=12, line=20, runs={"0": {"size": 12, "gap": 7}},
+                          paras={"0": {"line": 22}})
+        for size in ([420, 594], [105, 148], [90, 120], [210, 297]):
+            self.fit_sheet(size)
+            b = self.state["pages"][0][0]
+            self.assertAlmostEqual(b["size"], b["runs"]["0"]["size"])
+            self.assertAlmostEqual(b["size"]/12, b["paras"]["0"]["line"]/22)
+            self.assertAlmostEqual(b["size"]/12, b["runs"]["0"]["gap"]/7)
+
+    def test_dense_fit_rejected_before_apply(self):
+        self.state["pages"] = [[dict(kind="pen", id=1, x=20, y=20, w=1, h=1,
+                                     paths=[[[0, 0], [.001, 0], [.002, 0], [1, 1]]])]]
+        before = json.dumps(self.state)
+        with self.assertRaisesRegex(core.PaperInkError, "0.001 mm"):
+            self.fit_sheet([105, 148.5])
+        self.assertEqual(before, json.dumps(self.state))
+
+    def test_letter_background_tracks_ink(self):
+        from paperink.preview import composite_pdf_files
+        mm = 72 / 25.4
+        source = self.root / "form.pdf"
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=210*mm, height=297*mm)
+            for x in (30, 180):
+                page.draw_line((x*mm, 30*mm), (x*mm, 40*mm), color=(1, 0, 0))
+            pdf.save(source)
+        self.session.pick = lambda *args: source
+        self.state = dict(self.session.open("import"), page=1)
+        self.state["pages"] = [[dict(id=i, kind="line", x=x, y=30, w=0, h=10,
+                                     paths=[[[0, 0], [0, 10]]]) for i, x in enumerate((30, 180), 1)]]
+        self.fit_sheet([215.9, 279.4])
+        doc = self.session.snapshot(self.state)
+        output = composite_pdf_files(doc, [1], merge=True)["PenLocus.pdf"]
+        with pymupdf.open(stream=output, filetype="pdf") as pdf:
+            marks = pdf[0].get_drawings()
+            printed = sorted(m["rect"].x0/mm for m in marks if m["color"] == (1, 0, 0))
+            self.assertEqual(len(printed), 2)
+            for x, stroke in zip(printed, doc.preview_paths(1), strict=True):
+                self.assertAlmostEqual(x, stroke["points_mm"][0][0], delta=.002)
+            self.assertAlmostEqual(printed[1]-printed[0], 150*279.4/297, delta=.002)
 
     def test_fullwidth_indents_and_missing_positions(self):
         self.block["text"] = "一\n\u3000\u3000二\u00a0三\u200b十"

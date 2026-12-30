@@ -106,7 +106,11 @@ def _composite(doc, source, numbers):
                 rotation = original.rotation
                 if rotation:
                     original.set_rotation(0)
-                page.show_pdf_page(page.rect, source, number - 1, rotate=-rotation, keep_proportion=False)
+                frame = getattr(doc, "fit_frames", {}).get(str(number), (width, height))
+                scale = min(width/frame[0], height/frame[1])
+                dx, dy = (width-frame[0]*scale)/2, (height-frame[1]*scale)/2
+                box = pymupdf.Rect(dx*MM, dy*MM, (width-dx)*MM, (height-dy)*MM)
+                page.show_pdf_page(box, source, number - 1, rotate=-rotation, keep_proportion=False)
             data = ink_pdf_bytes(doc, number, allow_empty=True)
             with pymupdf.open(stream=data, filetype="pdf") as ink:
                 if ink[0].get_contents():

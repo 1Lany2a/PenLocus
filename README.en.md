@@ -51,7 +51,7 @@ When the next copy sits slightly farther to the right, align the pen over the sa
 
 ### Documents and editing
 
-- Import a multi-page PDF or start with a blank sheet. Change the current page to A4, B5 or another preset, enter custom dimensions in millimeters or swap width and height. Resizing centers and scales ink uniformly, stretches the background and resets the origin. Turn off Fit ink to paper to keep millimeter positions.
+- Import a multi-page PDF or start with a blank sheet. Change the current page to A4, B5 or another preset, enter custom dimensions in millimeters or swap width and height. Resizing centers and scales the background and ink together and resets the origin. With Fit ink to paper off, the PDF fills the sheet and ink retains its millimeter positions.
 - Use **Clear all ink** to remove text and drawings while retaining the background and origins. Reopen a project with the matching PDF and fonts. If the source moved, locate the original file.
 - Browse thumbnails, zoom at the pointer with the wheel, right-drag to pan and fit the page with **Ctrl+0**. Hide either side panel. Theme, language and panel preferences are kept locally.
 - **Edit text** and **Edit strokes** list their own items. In multi-select, click cards or objects on the page to toggle them. Exiting restores your previous drawing tool. Shift-click a range or Ctrl-click individual items. Select all, deselect all, move, copy, duplicate, lock or delete. Locked items are protected from editing and deletion. Undo and redo cover both text and drawings.
