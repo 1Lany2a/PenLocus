@@ -22,7 +22,8 @@ from .font_library import (EXTENSIONS, FontLibrary, font_directory,
                            plan_fallbacks, project_catalog, sample)
 from .machine import review_grbl_job, write_grbl_job
 from .paper import paper_box, resize_page
-from .project_rules import positive_id, prepare_project, validate_loaded_item, validate_region
+from .project_io import load_document, read_project
+from .project_rules import positive_id, validate_editable, validate_loaded_item, validate_region
 from .preview import export_ink_pdf, composite_pdf_files, ink_pdf_bytes
 
 
@@ -151,18 +152,19 @@ class Session:
             if action == "import":
                 doc = Document.open_pdf(path, self.catalog)
             else:
-                recorded = json.loads(path.read_text("utf-8")).get("catalog_sha256")
+                source = read_project(path)
+                recorded = source.catalog_digest
                 catalog = project_catalog(self.catalog, recorded, self.library)
                 try:
-                    doc, current = Document.load_project(path, None, catalog)
+                    doc, current = load_document(source, None, catalog)
                 except PaperInkError as exc:
                     if not str(exc).startswith(("底稿 PDF 不存在", "PDF 版本/内容已变化")):
                         raise
                     pdf = self.pick("pdf")
                     if not pdf:
                         return None
-                    doc, current = Document.load_project(path, pdf, catalog)
-        prepare_project(doc, keep_preview=True)
+                    doc, current = load_document(source, pdf, catalog)
+        validate_editable(doc)
         pages, origins = [], []
         fonts = dict(doc.catalog.font_choices())
         keys = list(fonts)
@@ -304,7 +306,8 @@ class Session:
                     continue
                 doc.set_calibration(p, origin_page_mm=[origin["x"], origin["y"]],
                                     bounds_mm=old.bounds_mm if old else None)
-        doc.next_id = max([doc.next_id] + [int(key[5:]) + 1 for key in seen])
+        next_id = positive_id(state.get("nextId", doc.next_id))
+        doc.next_id = max([doc.next_id, next_id] + [int(key[5:]) + 1 for key in seen])
         opts = state["options"]
         doc.set_export_options(serpentine=opts.get("serpentine", False),
                                pen_down_mm=_finite(opts["pen_down_mm"], "落笔 Z"),
@@ -340,7 +343,8 @@ class Session:
             self.blank = False
             self.doc.pdf_path = pdf
         self.project = dest
-        self.project_digest = saved_digest
+        self.project_digest = self.doc.project_digest = saved_digest
+        self.saved_companion = pdf.name if pdf else None
         return dest.name
 
     def export_pages(self, op, state):
@@ -515,7 +519,7 @@ class Session:
             # Persist the same effective choices in the live editor as in the saved file.
             chains = {int(item.id[5:]): [self.keys.index(k) for k in item.fallback_fonts]
                       for page in range(1, doc.page_count + 1) for item in doc.fills(page)}
-            return dict(name=name, fallbacks=chains)
+            return dict(name=name, fallbacks=chains, companion=self.saved_companion)
         if op == "pdf":
             target = self.pick("pdf", f"PenLocus-{p}.pdf")
             if target:

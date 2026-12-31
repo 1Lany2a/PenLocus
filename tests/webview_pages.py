@@ -26,8 +26,12 @@ def exercise(folder):
 
     prefs = {"guided": True, "language": "en"}
     errors = []
+    fail_save = []
 
     def request(op, state):
+        if op == "save" and fail_save:
+            fail_save.pop()
+            return {"error": "Test save failure"}
         if op == "drawingEffect":
             time.sleep(.12)
         if op == "preferences":
@@ -470,6 +474,10 @@ def exercise(folder):
             js("""document.querySelector('dialog[open] [data-action="清除所有笔迹"]').click();true""")
             js("hoverSave('savePair');true")
             assert js("getComputedStyle($('saveAs')).visibility==='visible'")
+            fail_save.append(True)
+            js("window.beforeFailure=saved;ctrlSave();true")
+            wait_for("!busy && saved===window.beforeFailure && saved!==serialize()")
+            assert not fail_save
             js("travel(true);hoverSave('savePair','pointerleave');hoverSave('savePair');true")
             assert js("saved===serialize() && getComputedStyle($('saveAs')).visibility==='hidden'")
             js("paperDialog(true,null,[210,297]);$('applyPaper').click();true")

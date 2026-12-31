@@ -1,7 +1,7 @@
 # 域笔PenLocus contributors | AGPL-3.0-only
 # See NOTICE for the attribution requirement under section 7(b).
 """Validate project items and discard untrusted previews without a UI."""
-from .core import PaperInkError
+from .core import PaperInkError, digest_obj
 
 
 def positive_id(value):
@@ -30,12 +30,47 @@ def validate_loaded_item(item, keys):
     return number
 
 
-def prepare_project(doc, *, keep_preview=False):
-    """Only the desktop may retain untrusted display data for its first frame."""
+def restore_locked(doc, item, original, lines=None):
+    """Check saved corrections before any layout cache can be regenerated."""
+    if not item.locked:
+        return False
+    if not original or not original.locked or original.layout_state != "valid":
+        return False
+    if original.layout and digest_obj(original.layout) == original.layout_sha256:
+        declared = item.simulation.get("draft_version")
+        # Unversioned projects must reproduce the exact saved ink. A declared
+        # version is authoritative and must never fall back to another one.
+        versions = (declared,) if declared else (1, 2, 3)
+        if not item.simulation.get("correct"):
+            versions = (None,)
+        for version in versions:
+            trial = [] if lines is not None else None
+            data = doc._layout(item, lines=trial, legacy=version == 1, em_center=version == 2)
+            if data["state"] == "valid" and data == original.layout:
+                if version is not None:
+                    item.simulation["draft_version"] = version
+                item.layout, item.layout_state = data, "valid"
+                item.layout_sha256 = digest_obj(data)
+                if lines is not None:
+                    lines.extend(trial)
+                return True
+    raise PaperInkError(f"{item.id} 的锁定笔迹无法验证，请使用原工程或备份")
+
+
+def prepare_project(doc):
+    """Verify protected ink before discarding any replaceable cache."""
+    for page in range(1, doc.page_count + 1):
+        for item in doc.fills(page):
+            if item.locked and item.layout_state == "valid":
+                restore_locked(doc, item, item)
+            elif item.locked and item.simulation.get("correct") and item.layout_state == "unplanned":
+                item.simulation.setdefault("draft_version", 3)
+    doc.clear_runtime_caches()
+    doc._ensure_layout()
+
+
+def validate_editable(doc):
     for page in range(1, doc.page_count + 1):
         for item in doc.fills(page):
             validate_loaded_item(item, doc.catalog.fonts)
             validate_region(item, doc.page_sizes_mm[page-1])
-            verified = item.locked and item.simulation.get("correct") and item.layout_state == "valid"
-            if not keep_preview and not verified:
-                item.layout, item.layout_sha256, item.layout_state = None, "", "unplanned"

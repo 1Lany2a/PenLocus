@@ -4,7 +4,7 @@
 let frames={},paperBoxes={},options={}, busy=false, changed=false;
 const inkCache=new Map();
 const serialize=()=>JSON.stringify({pages:committedPages(),anchors,sizes,frames,options});
-const payload=()=>({version:source.version,page:page+1,pages:committedPages(),anchors,sizes,frames,options});
+const payload=()=>({version:source.version,nextId:seq+1,page:page+1,pages:committedPages(),anchors,sizes,frames,options});
 
 const fontRevision=()=>[settings.autoFallback,settings.fallbackLimit,fonts.length].join();
 function refreshFontLayouts(){
@@ -131,7 +131,7 @@ function save(saveAs=false){
    }
    saved=serialize()
   }else saved=snapshot;
-  sync();toast('工程已保存 · '+result.name)
+  sync();toast('工程已保存 · '+result.name+(result.companion?' · '+result.companion:''))
  })
 }
 
