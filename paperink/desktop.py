@@ -347,7 +347,7 @@ class Session:
                 item.layout_sha256 = digest_obj(data)
                 if lines is not None:
                     lines.extend(old_lines)
-                return
+                return True
 
     def layout_key(self, doc, item, block, policy):
         return digest_obj([item.to_dict(), block.get("fallbacks", []), policy,

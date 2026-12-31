@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from .core import (Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
+from .core import (MIN_TEXT_MM, MAX_TEXT_MM, Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    preferred_font_asset)
 from .desktop import Session, plan_fallbacks, project_catalog, theme_path
 from .drawing import (MAX_ITEMS, MAX_POINTS, checked_drawings, drawing_item, erase_drawings,
@@ -128,7 +128,10 @@ for key in ("dx_mm", "dy_mm"):
     FIELDS[key] = dict(type="number", minimum=-2000, maximum=2000)
 for key in ("origin_x_mm", "origin_y_mm"):
     FIELDS[key] = dict(type="number", minimum=-1e7, maximum=1e7, description="文件零点在纸面的位置，须同时提供 X、Y")
-for key in (RECT + " font_size_mm letter_spacing_mm line_height_mm").split():
+for key in ("font_size_mm", "line_height_mm", "letter_spacing_mm"):
+    FIELDS[key] = dict(type="number", minimum=0 if key == "letter_spacing_mm" else MIN_TEXT_MM,
+                       maximum=MAX_TEXT_MM)
+for key in RECT.split():
     FIELDS[key] = dict(type="number", minimum=0)
 
 
@@ -609,6 +612,14 @@ class Workspace:
         for p in range(1, doc.page_count+1):
             for item in doc.fills(p):
                 adapter.item(p, adapter.block(item, adapter.keys))
+                # Identify unversioned locked drafts before dropping untrusted cached coordinates.
+                if (item.locked and item.simulation.get("correct") and
+                        "draft_version" not in item.simulation and item.layout_state == "valid"):
+                    if adapter.restore_locked(doc, item):
+                        continue
+                    if doc._layout(item) != item.layout:
+                        raise PaperInkError(f"{item.id} 的锁定笔迹无法验证，请在桌面版确认后重新锁定")
+                    item.simulation["draft_version"] = 3
                 item.layout, item.layout_sha256, item.layout_state = None, "", "unplanned"
         return doc, current
 
@@ -705,6 +716,10 @@ class Workspace:
                 if any(b.page_number != page for b in blocks):
                     raise PaperInkError("请选择同一页的书写区")
                 for block in blocks:
+                    if block.locked != args["locked"] and (block.simulation.get("correct") or
+                                                           "draft_version" in block.simulation):
+                        block.simulation["draft_version"] = 3
+                        block.layout, block.layout_sha256, block.layout_state = None, "", "unplanned"
                     block.locked = args["locked"]
                 result.update(block_ids=args["block_ids"], locked=args["locked"])
             elif name == "format_selection":

@@ -49,6 +49,26 @@ class AgentTests(unittest.TestCase):
         self.call("save_project", project="b.plx", output="saved.plx")
         self.assertEqual(self.call("get_document_info", project="saved.plx")["page_count"], 2)
 
+    def test_small_scaled_metrics_in_mcp(self):
+        from paperink.cli import tool_result
+        doc, _ = self.ws.load(dict(project="b.plx"))
+        item = doc.get_fill("fill-001")
+        item.font_size_mm = 1.49999999
+        item.line_height_mm = .7
+        item.layout = None
+        doc.save_project(self.folder / "small.plx")
+        result = tool_result(self.ws, dict(name="update_block", arguments=dict(
+            project="small.plx", output="edited.plx", block_id=item.id, text="一三")))
+        self.assertFalse(result.get("isError"), result)
+        after = self.ws.load(dict(project="edited.plx"))[0].get_fill(item.id)
+        self.assertEqual((after.text, after.font_size_mm, after.line_height_mm), ("一三", 1.49999999, .7))
+        for field in ("font_size_mm", "line_height_mm"):
+            for value in (.0009, 2001):
+                with self.assertRaises(core.PaperInkError):
+                    doc.update_fill(item.id, **{field: value})
+                with self.assertRaises(core.PaperInkError):
+                    core.FillItem.from_dict(dict(item.to_dict(), **{field: value}))
+
     def test_invalid_layout_can_be_repaired(self):
         self.assertEqual(self.call("list_fonts")["fonts"][0]["count"], 4)
         self.assertEqual(self.call("check_glyphs", text="\u3000\u3000一\u00a0甲")["missing"], ["甲"])

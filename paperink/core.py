@@ -470,9 +470,15 @@ class Calibration:
         raise PaperInkError("标定记录版本不受支持")
 
 
-def validate_styles(text, gap, runs, paragraphs):
+MIN_TEXT_MM = .001
+MAX_TEXT_MM = 2000
+
+
+def validate_styles(text, gap, runs, paragraphs, size, line):
     """Offsets use UTF-16 units, matching textarea selections on Windows."""
-    if not 0 <= _finite(gap, "字间距") <= 2000:
+    if not all(MIN_TEXT_MM <= _finite(v, "字号或行距") <= MAX_TEXT_MM for v in (size, line)):
+        raise PaperInkError("字号或行距不在可用范围")
+    if not 0 <= _finite(gap, "字间距") <= MAX_TEXT_MM:
         raise PaperInkError("字间距应在 0–2000 mm 之间")
     if not isinstance(runs, dict) or not isinstance(paragraphs, dict):
         raise PaperInkError("局部格式记录无效")
@@ -493,7 +499,7 @@ def validate_styles(text, gap, runs, paragraphs):
                     if not isinstance(value, str) or not value:
                         raise PaperInkError("局部字体无效")
                 else:
-                    lo, hi = (0 if key == "gap" else .001), 2000
+                    lo, hi = (0 if key == "gap" else MIN_TEXT_MM), MAX_TEXT_MM
                     if not lo <= _finite(value, key) <= hi:
                         raise PaperInkError("局部排版参数超出范围")
 
@@ -577,7 +583,8 @@ class FillItem:
             checked.setdefault("runs", {})
             checked.setdefault("paragraphs", {})
         validate_styles(checked.get("text", self.text), checked.get("letter_spacing_mm", self.letter_spacing_mm),
-                        checked.get("runs", self.runs), checked.get("paragraphs", self.paragraphs))
+                        checked.get("runs", self.runs), checked.get("paragraphs", self.paragraphs),
+                        checked.get("font_size_mm", self.font_size_mm), checked.get("line_height_mm", self.line_height_mm))
         if "variation_enabled" in checked and not isinstance(checked["variation_enabled"], bool):
             raise PaperInkError("手写变化开关必须是明确的勾选状态")
         if "variation_seed" in checked:
@@ -654,7 +661,8 @@ class FillItem:
             raise PaperInkError("工程填写区的尺寸和排版参数必须大于零")
         if not all(isinstance(getattr(obj, a), str) for a in ("id", "text", "align", "layout_state", "write_state")):
             raise PaperInkError("填写块字段类型错误")
-        validate_styles(obj.text, obj.letter_spacing_mm, obj.runs, obj.paragraphs)
+        validate_styles(obj.text, obj.letter_spacing_mm, obj.runs, obj.paragraphs,
+                        obj.font_size_mm, obj.line_height_mm)
         return obj
 
 
@@ -798,7 +806,8 @@ class Document:
         defaults.update(params)
         FillItem.validate_simulation(defaults.get("simulation", {}))
         validate_styles(defaults.get("text", ""), defaults.get("letter_spacing_mm", 0),
-                        defaults.get("runs", {}), defaults.get("paragraphs", {}))
+                        defaults.get("runs", {}), defaults.get("paragraphs", {}),
+                        defaults["font_size_mm"], defaults["line_height_mm"])
         if defaults["font_key"] not in self.catalog.fonts:
             raise PaperInkError("手写字体不存在：%s" % defaults["font_key"])
         item_id = "fill-%03d" % self.next_id
@@ -830,8 +839,6 @@ class Document:
             raise PaperInkError("填写区至少为 1 × 1 毫米")
         if candidate.x_mm < 0 or candidate.y_mm < 0 or candidate.x_mm + candidate.width_mm > page_w + POSITION_TOLERANCE_MM or candidate.y_mm + candidate.height_mm > page_h + POSITION_TOLERANCE_MM:
             raise PaperInkError("填写区必须完整位于纸张内")
-        if candidate.font_size_mm < 2 or candidate.line_height_mm < candidate.font_size_mm * 0.5:
-            raise PaperInkError("字号或行距不在可用范围")
         if candidate.align not in ("left", "center", "right"):
             raise PaperInkError("对齐方式无效")
         if any(k not in self.catalog.fonts for k in candidate.fallback_fonts):

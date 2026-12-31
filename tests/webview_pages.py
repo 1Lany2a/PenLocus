@@ -489,6 +489,23 @@ def exercise(folder):
             wait_for("!busy && pw()===105 && $('size').value==='1.5'")
             js("$('sizeDown').click();true")
             assert js("selectedItem().size===1")
+            js("""batch({text:'一二三十一二三十',size:3,line:7,random:false,font:0,
+                simulation:{correct:true,rate:100,pair:100,seed:84,strength:50,draft_version:1}});
+                selectedItem().locked=true;paint();sync();true""")
+            wait_for("!!currentInk(selectedItem())?.path")
+            js("window.oldDraft=currentInk(selectedItem()).path;toggleLock();true")
+            assert js("!selectedItem().locked && selectedItem().simulation.draft_version===3")
+            js("travel(true);true")
+            wait_for("selectedItem().locked && currentInk(selectedItem())?.path===oldDraft")
+            js("travel(false);batch(b=>({simulation:{...b.simulation,strength:65}}));true")
+            wait_for("!!currentInk(selectedItem())?.path && currentInk(selectedItem()).path!==oldDraft")
+            js("window.editedDraft=currentInk(selectedItem()).path;toggleLock();true")
+            wait_for("selectedItem().locked && currentInk(selectedItem())?.path===editedDraft")
+            session.pick = lambda ext, name=None: folder / ("relocked." + ext)
+            js("ctrlSave();true")
+            wait_for("!busy && saved===serialize()")
+            js("openDocument('open');true")
+            wait_for("!busy && pages[0][0]?.locked && currentInk(pages[0][0])?.path===editedDraft")
         except Exception as exc:
             errors.append(exc)
         finally:

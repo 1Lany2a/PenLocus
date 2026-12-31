@@ -86,7 +86,7 @@ class DesktopTests(TestCase):
         self.assertEqual(result["lines"][0]["w"], original["lines"][0]["w"])
         self.assertEqual(result["lines"][0]["z"], 6)
 
-    def test_locked_v120_corrections(self):
+    def legacy_project(self):
         self.block.update(text="一二三十一二三十", locked=True,
                           simulation=dict(correct=True, rate=100, pair=100, strength=50, seed=84))
         doc = self.session.snapshot(self.state)
@@ -97,6 +97,38 @@ class DesktopTests(TestCase):
         expected = doc.preview_paths(1)
         self.assertEqual(core.digest_obj(expected)[:12], "d4f15b7b003f")
         doc.save_project(self.root / "output.plx", self.root / "output.pdf")
+        return item, expected
+
+    def test_agent_locked_v120_corrections(self):
+        from paperink.agent import Workspace
+        from paperink.cli import tool_result
+        item, expected = self.legacy_project()
+        ws = Workspace(self.root, self.root / "library")
+        ws.catalog = self.catalog
+        src = self.root / "output.plx"
+        original = src.read_bytes()
+        result = tool_result(ws, dict(name="save_project", arguments=dict(project=src.name, output="copy.plx")))
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual(src.read_bytes(), original)
+        self.assertEqual(core.Document.load_project(self.root / "copy.plx", None, self.catalog)[0].preview_paths(1), expected)
+        ws.call("set_blocks_locked", dict(project=src.name, block_ids=[item.id], locked=False, output="free.plx"))
+        ws.call("update_block", dict(project="free.plx", block_id=item.id, correction_strength=80, output="edit.plx"))
+        edited = ws.load(dict(project="edit.plx"))[0].preview_paths(1)
+        self.assertNotEqual(edited, expected)
+        ws.call("set_blocks_locked", dict(project="edit.plx", block_ids=[item.id], locked=True, output="locked.plx"))
+        self.assertEqual(ws.load(dict(project="locked.plx"))[0].preview_paths(1), edited)
+
+        forged = json.loads(original)
+        block = forged["fills_by_page"]["1"][0]
+        block["layout"]["placements"][0]["strokes_mm"][0][0][0] += 1
+        block["layout_sha256"] = core.digest_obj(block["layout"])
+        (self.root / "forged.plx").write_text(json.dumps(forged), encoding="utf8")
+        with self.assertRaisesRegex(core.PaperInkError, "无法验证"):
+            ws.call("save_project", dict(project="forged.plx", output="bad.plx"))
+        self.assertFalse((self.root / "bad.plx").exists())
+
+    def test_locked_v120_corrections(self):
+        item, expected = self.legacy_project()
         from paperink.desktop import ink_data
         for _ in range(2):
             self.state = dict(self.call("open"), page=1)

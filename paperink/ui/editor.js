@@ -150,6 +150,9 @@ function toggleLock(){
   record();stopEdit();
   for(const item of items){
    if(chains.has(item))rememberFallbacks(item,chains.get(item));
+   // Explicit unlock and re-lock use the current draft, even before the first save.
+   if(!item.kind&&!!item.locked!==lock&&(item.simulation?.correct||item.simulation?.draft_version))
+    item.simulation={...item.simulation,draft_version:3};
    item.locked=lock
   }
   inspect();paint();sync()
