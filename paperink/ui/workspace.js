@@ -3,7 +3,8 @@
 const commands={
  import:['导入 PDF','Ctrl+O',()=>loadDocument('import')],
  open:['打开工程','Ctrl+Shift+O',()=>loadDocument('open')],
- blank:['空白底稿','Ctrl+N',()=>paperDialog(true)],
+ blank:['新建工程','Ctrl+N',()=>paperDialog(true)],
+ saveAs:['另存为','Ctrl+Shift+S',()=>save(true)],
  save:['保存工程','Ctrl+S',()=>save()],
  preview:['预览 / 返回编辑','Ctrl+P',switchPreview],
  export:['导出','Ctrl+E',()=>$('export').click()],
@@ -14,7 +15,7 @@ const commands={
 };
 const defaultKeys=Object.fromEntries(Object.entries(commands).map(([k,v])=>[k,v[1]]));
 const validKey=k=>typeof k==='string'&&/^Ctrl\+(Shift\+)?[A-Z0-9]$/.test(k)&&!/[ACVXYZ]$/.test(k);
-let settings={autoFallback:true,fallbackLimit:3,language:'zh-CN',snake:false,back:false,dwell:false,exportDefaults:false,paper:[210,297],grid:true,spacing:5,keys:{...defaultKeys},guided:false,hints:true};
+let settings={fitInk:true,autoFallback:true,fallbackLimit:3,language:'zh-CN',snake:false,back:false,dwell:false,exportDefaults:false,paper:[210,297],grid:true,spacing:5,keys:{...defaultKeys},guided:false,hints:true};
 let panelWrite=Promise.resolve();
 function rememberPanels(){
  const state={rail:railOpen,side:sideOpen};
@@ -27,11 +28,15 @@ async function initializeWorkspace(){
   localeUI.set(settings.language);
   if(typeof panels.rail==='boolean')railOpen=panels.rail;
   if(typeof panels.side==='boolean')sideOpen=panels.side;
-  for(const k of ['autoFallback','grid','guided','hints','snake','back','dwell','exportDefaults'])if(typeof p[k]==='boolean')settings[k]=p[k];
+  for(const k of ['fitInk','autoFallback','grid','guided','hints','snake','back','dwell','exportDefaults'])if(typeof p[k]==='boolean')settings[k]=p[k];
   if(Number.isInteger(p.fallbackLimit)&&p.fallbackLimit>=1&&p.fallbackLimit<=8)settings.fallbackLimit=p.fallbackLimit;
   if(Array.isArray(p.paper)&&p.paper.length===2&&p.paper.every(v=>Number.isFinite(v)&&v>=6&&v<=2000))settings.paper=p.paper;
   if(Number.isFinite(p.spacing)&&p.spacing>=1&&p.spacing<=100)settings.spacing=p.spacing;
   const keys=Object.keys(commands);
+  if(p.keys&&!p.keys.saveAs){
+   const used=Object.values(p.keys);
+   p.keys.saveAs=[defaultKeys.saveAs,...Array.from('BFGHIJLQRUW',k=>'Ctrl+Shift+'+k)].find(k=>!used.includes(k))
+  }
   if(keys.every(k=>validKey(p.keys?.[k]))&&new Set(keys.map(k=>p.keys[k])).size===keys.length)
    settings.keys=Object.fromEntries(keys.map(k=>[k,p.keys[k]]))
  }catch{toast('未能读取偏好，已使用默认设置')}
@@ -100,6 +105,7 @@ $('settingsBtn').onclick=()=>{
    row('悬停显示功能提示',toggle('功能提示',draft.hints,v=>draft.hints=v)),
    settingLink('快捷键','自定义',()=>keySettings(draft))),
   settingSection('纸张与绘制',paper,
+   row('笔迹随纸张等比缩放',toggle('笔迹随纸张等比缩放',draft.fitInk,v=>draft.fitInk=v)),
    row('绘制时默认显示网格',toggle('默认显示网格',draft.grid,v=>draft.grid=v)),size),
   settingSection('字体补充',
    row('自动补充缺字',toggle('自动补充缺字',draft.autoFallback,v=>{
@@ -149,7 +155,7 @@ function startTour(){
   syncDrawingTools();inspect();paint();sync()
  }
  const steps=[
-  ['files','从文件开始','导入 PDF、打开工程或新建空白底稿。已有 G-code 也可以按原尺寸添加到当前页。'],
+  ['files','从文件开始','导入 PDF、打开或新建工程，保存和导出笔迹。'],
   ['libraryBtn','字体库','输入样字对比实际笔迹，也可以导入本机字体。'],
   ['settingsBtn','设置','调整默认纸张、快捷键和绘制网格，随时从这里重播指导。'],
   ['rail','页面','点击缩略图切换页面。每页都有自己的纸张尺寸和书写原点。'],

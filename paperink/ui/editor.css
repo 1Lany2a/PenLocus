@@ -108,6 +108,31 @@ html[lang=en] #desk .line>button{white-space:normal}
 #desk .pv-dialog .pv-heading{padding-inline:18px}
 #desk .choice{width:100%;display:flex;gap:12px;align-items:center;padding:13px}
 #desk .choice>span{display:grid;gap:3px;flex:1;min-width:0;white-space:normal}
+#desk .saveCards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#desk .saveCards .choice{gap:7px;padding:10px}
+#desk .saveCards svg:last-child{display:none}
+#desk #savePair{display:flex;align-items:center;position:relative;--compact:30px;--extra:36px}
+#desk #savePair .saveMeasure{visibility:hidden;pointer-events:none;flex:none}
+#desk #savePair :where(button:not(.saveMeasure)){position:absolute;right:0;overflow:hidden;white-space:nowrap;padding-inline:0;min-inline-size:0;gap:5px;width:100%}
+#desk #savePair .ico{flex:none}
+#desk #savePair .txt{white-space:nowrap;overflow:hidden}
+#desk #savePair #saveAs .txt{font-size:12px}
+#desk #savePair #saveAs{
+ left:calc(14px - var(--compact));right:auto;width:var(--compact);opacity:0;visibility:hidden;
+ display:grid;grid-template-columns:calc(var(--compact) - 2px) max-content;
+ justify-content:start;justify-items:center;gap:0
+}
+#desk #savePair.named.dirty.over{padding-left:var(--extra)}
+#desk #savePair.named.dirty.over #saveAs{left:0;visibility:visible;opacity:1}
+#desk #savePair.named.dirty.over #save{width:calc(100% - var(--extra))}
+#desk #savePair.named.dirty.swap.over #saveAs{width:calc(100% - var(--extra))}
+#desk #savePair.named.dirty.swap.over #save{width:var(--compact)}
+#desk #savePair.swap #save .txt{display:none}
+@media(prefers-reduced-motion:no-preference){
+ #desk #savePair{transition:padding-left .18s var(--pv-ease)}
+ #desk #savePair button{transition:width .18s var(--pv-ease),left .18s var(--pv-ease),opacity .16s,visibility .16s,background .16s}
+}
+@media(max-width:910px){#desk #savePair{--compact:28px;--extra:32px}}
 #desk .choice small{font-size:12px;color:var(--pv-muted)}
 #desk #toast{position:fixed;bottom:32px;left:50%;transform:translateX(-50%);background:var(--pv-tooltip);color:var(--pv-tooltip-text);box-shadow:var(--pv-shadow-panel);border-radius:var(--pv-radius-menu);padding:10px 16px;z-index:12;pointer-events:none}
 #desk .clip{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0}

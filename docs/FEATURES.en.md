@@ -12,11 +12,12 @@ This guide covers the current source build. For a quick trial, start with a blan
 | --- | --- |
 | Import PDF | Place ink over an existing single or multi-page form. The original PDF stays unchanged. |
 | Open project | Resume a `.plx` project with its page content, origins and export settings. Keep the matching PDF and fonts. |
-| Blank page | Choose a paper size for drawing or practice. Saving creates a companion PDF. |
-| New ink layer | Keep the background and clear text, drawings and origins across pages. Save a separate copy first if you need the previous work. |
-| Import G-code | Extract ink from millimeter G0/G1 paths, G90/G91 positioning and separate Z moves. Confirm placement before adding the drawings. The importer never executes commands. Arcs, inches and combined XY/Z moves are unsupported. |
+| New project | Choose a paper size for drawing or practice. Saving creates a companion PDF. |
+| Clear all ink | Remove text and drawings including locked items. Keep origins and background. Undo is available. |
+| Export | Choose pages and format. |
+| Save and Save as | Ctrl+S saves changes. Ctrl+Shift+S creates and switches to a copy. New project discards unsaved changes. |
 
-Choose an A, B, Letter or Legal preset, swap orientation or enter measured dimensions (6–2000 mm per side). Resizing stretches the background and keeps ink in millimeter coordinates. Move or shrink content that no longer fits. Set the page origin again after resizing.
+Choose an A, B, Letter or Legal preset, swap orientation or enter measured dimensions (6–2000 mm per side). Resizing centers and scales the PDF and ink together. With Fit ink to paper off, the PDF fills the sheet while ink keeps its millimeter coordinates. Check form alignment. Move or shrink content that no longer fits. Set the page origin again after resizing.
 
 Use thumbnails or the page field to navigate. Zoom at the pointer with the wheel, or zoom in, zoom out, reset to 100% or fit the sheet with the toolbar. Pan by dragging with the right or middle button, or hold Space and drag. Collapse either side panel independently.
 
@@ -99,7 +100,7 @@ Settings include Chinese and English, keyboard shortcuts, default paper, grid vi
 
 | Action | Defaults |
 | --- | --- |
-| Import PDF / open project / blank page | Ctrl+O / Ctrl+Shift+O / Ctrl+N |
+| Import PDF / open project / new project | Ctrl+O / Ctrl+Shift+O / Ctrl+N |
 | Save / preview / export | Ctrl+S / Ctrl+P / Ctrl+E |
 | Switch modes / fit / set origin | Ctrl+M / Ctrl+0 / Ctrl+K |
 | Copy / paste / duplicate / delete | Ctrl+C / Ctrl+V / Ctrl+D / Delete |

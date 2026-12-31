@@ -302,8 +302,10 @@ def exercise(folder):
                 batch({fallbacks:[]});window.pendingLayout=!currentInk(selectedItem());toggleLock();true""")
             assert js("pendingLayout")
             wait_for("!busy && selectedItem().locked && selectedItem().fallbacks.join(',')==='1,2,4'")
+            assert js("$('lockBlock').querySelector('path').getAttribute('d')===paths.unlock")
             js("travel(true);true")
             assert js("!selectedItem().locked && !selectedItem().fallbacks.length")
+            assert js("$('lockBlock').querySelector('path').getAttribute('d')===paths.lock")
             js("travel(false);settings.fallbackLimit=1;refreshFontLayouts();true")
             wait_for("currentInk(selectedItem())?.fallbacks.length===3 && !!$('fallback2')")
             assert js("selectedItem().locked && !layout(selectedItem()).overflow")
@@ -336,7 +338,16 @@ def exercise(folder):
             wait_for("group().length===2 && visibleCards().length===2")
             js("multiButton.click();true")
             wait_for("!selected && $('size').value==='7' && !$('text')")
-            js("""setDrawing(true);dashed=false;commitStroke('pen',[[[10,120],[40,120]]]);
+            js("""window.ctrlAll=(target=view)=>!target.dispatchEvent(new KeyboardEvent('keydown',
+                {key:'a',code:'KeyA',ctrlKey:true,bubbles:true,cancelable:true}));true""")
+            assert js("ctrlAll() && cardMode && group().length===2 && group().every(b=>!b.kind)")
+            assert js("ctrlAll() && group().length===2")
+            js("select(firstBox);true")
+            assert js("!ctrlAll($('text')) && !ctrlAll($('size')) && group().length===1")
+            js("select(null);true")
+            js("""setDrawing(true);dashed=false;commitStroke('pen',[[[10,120],[40,120]]]);true""")
+            assert js("ctrlAll() && cardMode && group().length===2 && group().every(b=>b.kind)")
+            js("""select(null);
                 $('brush-eraser').click();multiButton.click();clickAt(20,120);true""")
             wait_for("$('title').textContent==='Edit strokes' && brush==='pick' && cardMode && group().length===1")
             js("visibleCards()[0].click();true")
@@ -412,6 +423,93 @@ def exercise(folder):
             assert js("JSON.stringify(options)===originalOptions")
             js("$('modes').firstChild.click();true")
             wait_for("routeLayer.hidden && !inkOnly && $('routeSnake').hidden")
+            js("window.lastRoute=routeLayer.firstChild;setPreviewLayer('route');true")
+            assert js("!routeLayer.hidden && routeLayer.firstChild===lastRoute")
+            js("""switchPreview();
+                window.saveGeometry=()=>['savePair','save','saveAs','preview'].map(id=>{
+                  const r=$(id).getBoundingClientRect();return [r.x,r.width]
+                });
+                window.hoverSave=(id,event='pointerenter')=>{
+                  $(id).dispatchEvent(new PointerEvent(event));
+                  saveGeometry();
+                  $('savePair').getAnimations({subtree:true}).forEach(a=>a.finish());
+                  return saveGeometry()
+                };true""")
+            window.resize(1380, 880)
+            wait_for("innerWidth>1050")
+            initial = js("saveGeometry()")
+            expanded = js("hoverSave('savePair')")
+            icon_x = js("$('saveAs').querySelector('.ico').getBoundingClientRect().x")
+            swapped = js("hoverSave('saveAs')")
+            assert js("$('saveAs').querySelector('.ico').getBoundingClientRect().x") == icon_x
+            assert js("""(()=>{const label=$('saveAs').querySelector('.txt');
+                return label.offsetWidth>0 && (label.scrollWidth<=label.clientWidth &&
+                    label.getBoundingClientRect().right<=$('saveAs').getBoundingClientRect().right-3)})()""")
+            assert expanded[1] == initial[1] and expanded[3] == initial[3]
+            assert expanded[0] == swapped[0] and swapped[3] == initial[3]
+            assert swapped[2][1] == initial[1][1] and swapped[1][1] == expanded[2][1]
+            assert js("hoverSave('save')") == expanded
+            assert js("hoverSave('savePair','pointerleave')")[1] == initial[1]
+            js("$('files').click();true")
+            assert js("""[...document.querySelectorAll('dialog[open] .choice')].map(b=>b.dataset.action).join(',')
+                      ==='导入 PDF,打开工程,新建工程,导出,清除所有笔迹,保存,另存为'""")
+            assert js("settings.keys.save==='Ctrl+S' && settings.keys.saveAs==='Ctrl+Shift+S'")
+            js("""window.oldData=serialize();window.oldOrigins=JSON.stringify(anchors);
+                document.querySelector('dialog[open] [data-action="清除所有笔迹"]').click();true""")
+            wait_for("pages.flat().length===0 && JSON.stringify(anchors)===oldOrigins")
+            js("travel(true);true")
+            assert js("serialize()===oldData")
+            js("ctrlSave();true")
+            wait_for("!busy && saved===serialize()")
+            assert js("hoverSave('savePair')[0][1]===saveGeometry()[1][1]")
+            js("hoverSave('savePair','pointerleave');openDocument('open');true")
+            wait_for("!busy && $('savePair').classList.contains('named') && saved===serialize()")
+            js("hoverSave('savePair');true")
+            assert js("getComputedStyle($('saveAs')).visibility==='hidden'")
+            js("hoverSave('savePair','pointerleave');$('files').click();true")
+            js("""document.querySelector('dialog[open] [data-action="清除所有笔迹"]').click();true""")
+            js("hoverSave('savePair');true")
+            assert js("getComputedStyle($('saveAs')).visibility==='visible'")
+            js("travel(true);hoverSave('savePair','pointerleave');hoverSave('savePair');true")
+            assert js("saved===serialize() && getComputedStyle($('saveAs')).visibility==='hidden'")
+            js("paperDialog(true,null,[210,297]);$('applyPaper').click();true")
+            wait_for("!busy && pages.length===1 && !pages[0].length && !$('savePair').classList.contains('named')")
+            assert js("getComputedStyle($('saveAs')).visibility==='hidden'")
+            js("""add(make('',12,12,70,40));typeSample('一');select(selected);
+                batch({size:12,line:20});window.resizeSheet=(w,h)=>{
+                  paperDialog();
+                  const field=id=>document.querySelector('dialog[open] #'+id);
+                  field('paperWidth').value=w;field('paperHeight').value=h;
+                  field('paperWidth').dispatchEvent(new Event('input'));field('applyPaper').click()
+                };resizeSheet(420,594);true""")
+            wait_for("!busy && pw()===420 && $('size').value==='24' && $('line').value==='40'")
+            js("$('sizeUp').click();true")
+            assert js("selectedItem().size===24.5")
+            js("batch({size:6});resizeSheet(105,148.5);true")
+            wait_for("!busy && pw()===105 && $('size').value==='1.5'")
+            js("$('sizeDown').click();true")
+            assert js("selectedItem().size===1")
+            js("""batch({text:'一二三十一二三十',size:3,line:7,random:false,font:0,
+                simulation:{correct:true,rate:100,pair:100,seed:84,strength:50,draft_version:1}});
+                selectedItem().locked=true;paint();sync();true""")
+            wait_for("!!currentInk(selectedItem())?.path")
+            js("window.oldDraft=currentInk(selectedItem()).path;toggleLock();true")
+            assert js("!selectedItem().locked && selectedItem().simulation.draft_version===3")
+            js("travel(true);true")
+            wait_for("selectedItem().locked && currentInk(selectedItem())?.path===oldDraft")
+            js("travel(false);batch(b=>({simulation:{...b.simulation,strength:65}}));true")
+            wait_for("!!currentInk(selectedItem())?.path && currentInk(selectedItem()).path!==oldDraft")
+            js("window.editedDraft=currentInk(selectedItem()).path;toggleLock();true")
+            wait_for("selectedItem().locked && currentInk(selectedItem())?.path===editedDraft")
+            existing = folder / "relocked.pdf"
+            existing.write_bytes(b"existing PDF")
+            session.pick = lambda ext, name=None: folder / ("relocked." + ext)
+            js("ctrlSave();true")
+            wait_for("!busy && saved===serialize()")
+            js("openDocument('open');true")
+            wait_for("!busy && pages[0][0]?.locked && currentInk(pages[0][0])?.path===editedDraft")
+            assert existing.read_bytes() == b"existing PDF"
+            assert (folder / "relocked.source.pdf").is_file()
         except Exception as exc:
             errors.append(exc)
         finally:

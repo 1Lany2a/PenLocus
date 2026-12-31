@@ -2,6 +2,32 @@
 // Translate UI text only. Keep the original copy for switching back and for command lookup.
 const localeUI=(()=>{
  const labels={
+  "缩放后相邻绘迹点在 0.001 mm 精度下重合，请增大纸张":"Adjacent points would coincide at 0.001 mm resolution. Choose a larger sheet.",
+  "随机涂改版本无效":"Invalid correction version.",
+  "字间距应在 0–2000 mm 之间":"Tracking must be between 0 and 2000 mm.",
+  "另存为":"Save as",
+  "保存当前工程":"Save current project",
+  "保存为新工程":"Save a new copy",
+  "新建工程":"New project",
+  "导入 PDF、打开或新建工程，保存和导出笔迹。":"Import PDF, open or create a project, save or export ink.",
+  "选择纸张大小并替换当前工程":"Choose a size and replace this project",
+  "选择页面与文件格式":"Choose pages and file format",
+  "清除所有笔迹":"Clear all ink",
+  "保留工程、底稿和原点，可撤销":"Keep the project, PDF and origins. Can be undone.",
+  "笔迹随纸张等比缩放":"Fit ink to paper",
+  "保存到当前工程，首次保存时选择位置。":"Save changes. Choose a destination on the first save.",
+  "保存为新工程，并切换到新文件。":"Save a new copy and switch to it.",
+  "底稿与笔迹等比居中缩放，更改后需重新标定原点。":"Scale and center the background and ink together. Set the origin again after resizing.",
+  "清空所有页的文本与绘迹，包括锁定项。保留底稿和原点，可撤销。":"Remove all text and drawings, including locked items. Keep backgrounds and origins. Undo is available.",
+  "替换当前工程，未保存的更改将丢失。":"Replace this project and discard unsaved edits.",
+  "笔迹等比居中，锁定区也会缩放。":"Ink is scaled and centered, including locked blocks.",
+  "工程文件已存在，请另选名称":"Project already exists. Choose another name.",
+  "文件名已被占用，请重新保存":"Another file took this name. Please save again.",
+  "工程正在保存或目录不可写，请稍后重试":"Project is busy or the folder is read-only. Try again later.",
+  "工程文件已在外部更改，请另存为":"File changed outside PenLocus. Use Save as.",
+  "缩放后笔迹超出范围，请调整纸张大小":"Ink would overflow. Choose another size.",
+  "缩放将改变文字布局，已保留原尺寸":"Text would reflow. Original size retained.",
+  "锁定笔迹无法等比缩放，已保留原尺寸":"Locked strokes would change. Original size retained.",
   "主字体": "Primary font",
   "补充字体已达上限": "Fallback font limit reached",
   "暂无可用的补充字体": "No fallback font available",
@@ -441,7 +467,7 @@ const localeUI=(()=>{
   "恢复最大化之前的窗口大小和位置。": "Restore the previous size and position.",
   "将域笔扩展到当前屏幕的可用区域，保留任务栏。": "Expand the window to the available desktop.",
   "清空选择并退出多选，绘制模式会恢复之前的工具。": "Clear the selection and restore the previous drawing tool.",
-  "单击底稿上的笔迹或右侧卡片，批量锁定、复制或删除。": "Click items on the page or in the list to lock, copy or delete them together.",
+  "单击笔迹或卡片进行多选。按 Ctrl+A 全选本页书写区或绘迹。": "Click items or cards to select several. Press Ctrl+A to select all text boxes or drawings on this page.",
   "按实物设置本页宽高，书写区保持原来的毫米位置。": "Match this sheet to your paper. Ink stays at the same millimeter coordinates.",
   "返回编辑模式后可设置当前页的纸张宽高。": "Return to editing to change the paper size.",
   "选择这款字体进行对比，预览不会更改正文。": "Preview this font without changing the document.",
@@ -560,6 +586,7 @@ const localeUI=(()=>{
   "选择书写完成后是否抬笔返回起点。": "Raise the pen and return to the starting position after writing."
 };
  const patterns=[
+  [/^工程未保存，未删除新建的底稿副本：(.+)$/, 'Project not saved. The new PDF copy was left in place: $1'],
   [/^第 (\d+) 页表单缺少可靠外观，请先将底稿另存为静态 PDF$/,'Unreliable form appearance on page $1. Save as a static PDF first.'],
   [/^第 (\d+) 页表单或批注外观发生变化，请先将底稿另存为静态 PDF$/,'Fields or annotations changed appearance on page $1. Save the background as a static PDF first.'],
   [/^文本 (\d+) · 绘迹 (\d+)$/,'Text $1 · Drawings $2'],
@@ -599,7 +626,7 @@ const localeUI=(()=>{
   const stroke=s.match(/^(虚线 · )?(.+) #(\d+)$/);
   if(stroke)return (stroke[1]?'Dashed · ':'')+translate(stroke[2])+' #'+stroke[3];
   if(s.startsWith('原点 ')||s.startsWith('原点标定，'))return s.replace(/^原点(?:标定，| )/,'Origin ').replace('未标定','Not set').replace('待确认','Pending');
-  if(s.startsWith('仅更改第 '))return 'Page '+s.match(/\d+/)[0]+' only. Ink positions and font sizes stay fixed.'+(s.includes('铺满')?' The PDF will stretch to fit. Check its scale.':'')+(s.includes('重新标定')?' Set the origin again.':'');
+  if(s.startsWith('仅更改第 '))return 'Page '+s.match(/\d+/)[0]+' only. '+(s.includes('等比')?'Center and scale the background and all ink, including locked items.':'Ink positions and font sizes stay fixed.')+(s.includes('铺满')?' The PDF will stretch to fit. Check its scale.':'')+(s.includes('重新标定')?' Set the origin again.':'');
   if(s.includes('文件零点相对纸张'))return (s.includes('居中')?'Centered. ':'Aligned to page origin. ')+'File origin relative to top left. X increases right, Y down. Page origin stays unchanged.';
   if(/^将原点向/.test(s))return 'Move the origin '+directions[s[4]]+' by '+s.match(/[\d.]+/)?.[0]+' mm.';
   if(s.startsWith('先选择书写原点'))return 'Choose an origin before adjusting its position.';

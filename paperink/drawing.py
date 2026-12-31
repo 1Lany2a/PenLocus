@@ -22,7 +22,7 @@ PATTERN_LIMITS = {"dash_pitch": (1, 20), "hatch_pitch": (.5, 15), "hatch_angle":
 MIN_PITCH = {"dash_pitch": 2.5, "hatch_pitch": 1.0}
 
 
-def pattern_options(values, *, stored=False):
+def pattern_options(values, *, stored=False, precision=3):
     if not isinstance(values, dict) or not values.keys() <= PATTERN_LIMITS.keys():
         raise PaperInkError("绘迹参数无效")
     result = {}
@@ -33,11 +33,11 @@ def pattern_options(values, *, stored=False):
         value = _finite(value, "绘迹参数")
         if not lo <= value <= hi:
             raise PaperInkError("绘迹参数超出范围")
-        result[key] = round(value, 3)
+        result[key] = round(value, precision)
     return result
 
 
-def checked_drawings(records, size, seen):
+def checked_drawings(records, size, seen, *, precision=3):
     if not isinstance(records, list) or len(records) > MAX_ITEMS:
         raise PaperInkError("每页最多 5000 道绘迹")
     items = []
@@ -52,7 +52,7 @@ def checked_drawings(records, size, seen):
         locked, dashed = b.get("locked", False), b.get("dashed", False)
         if type(locked) is not bool or type(dashed) is not bool:
             raise PaperInkError("绘迹属性无效")
-        x, y = (round(_finite(b.get(k), "绘迹位置"), 3) for k in ("x", "y"))
+        x, y = (round(_finite(b.get(k), "绘迹位置"), precision) for k in ("x", "y"))
         paths = b.get("paths")
         if not isinstance(paths, list) or not paths:
             raise PaperInkError("绘迹缺少路径")
@@ -68,7 +68,7 @@ def checked_drawings(records, size, seen):
             for point in path:
                 if not isinstance(point, list) or len(point) != 2:
                     raise PaperInkError("绘迹坐标格式错误")
-                u, v = (round(_finite(n, "绘迹坐标"), 3) for n in point)
+                u, v = (round(_finite(n, "绘迹坐标"), precision) for n in point)
                 if min(x, y, u, v) < 0 or x+u > size[0]+.00051 or y+v > size[1]+.00051:
                     raise PaperInkError("绘迹超出纸张范围")
                 if line and line[-1] == [u, v]:
@@ -78,7 +78,7 @@ def checked_drawings(records, size, seen):
             lines.append(line)
         item = dict(id=key, kind=b["kind"], x=x, y=y, w=w, h=h,
                     locked=locked, dashed=dashed, paths=lines)
-        item.update(pattern_options({k: b[k] for k in PATTERN_LIMITS if k in b}, stored=True))
+        item.update(pattern_options({k: b[k] for k in PATTERN_LIMITS if k in b}, stored=True, precision=precision))
         filled = "hatch_pitch" in item
         if filled and (b["kind"] not in FILLABLE or "solid_paths" not in b):
             raise PaperInkError("填充需要闭合轮廓")
@@ -86,7 +86,7 @@ def checked_drawings(records, size, seen):
             if not dashed and not filled:
                 raise PaperInkError("只有虚线或填充可附带实线轨迹")
             source = checked_drawings([dict(id=key, kind=b["kind"], x=x, y=y,
-                                            paths=b["solid_paths"])], size, set())[0]
+                                            paths=b["solid_paths"])], size, set(), precision=precision)[0]
             originals += sum(map(len, source["paths"]))
             if originals > MAX_POINTS or w > source["w"] or h > source["h"]:
                 raise PaperInkError("虚线的原始轨迹无效")

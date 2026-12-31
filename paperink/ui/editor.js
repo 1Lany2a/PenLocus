@@ -10,6 +10,7 @@ const paths={
  paper:"M4 2h16v20H4zM8 16l8-8m-5 0h5v5m-8-2v5h5",
  minimize:"M4 12H20",maximize:"M4 4H20V20H4Z",restore:"M4 8H16V20H4Z M8 8V4H20V16H16",
  down:"M6 9l6 6 6-6",left:"M15 5l-7 7 7 7",right:"M9 5l7 7-7 7",
+ saveAs:"M4 3h12l4 4v4M12 21H3V3h1M8 3v6h7V3M7 21v-8h5M18 13v8m-4-4h8",
  save:"M4 3h13l4 4v14H3V3zM8 3v6h8V3M7 21v-8h10v8",
  undo:"M9 5l-6 6 6 6M3 11h11c5 0 7 3 7 8",redo:"M15 5l6 6-6 6M21 11H10c-5 0-7 3-7 8",
  moon:"M21 13A9 9 0 1111 3a7.5 7.5 0 0010 10Z",
@@ -80,7 +81,7 @@ function make(text,x,y,w,h,size=textDefaults.size){
 let pages=[[]],page=0,selected=null,mode='edit',tool='pick',zoom=0,inkOnly=false;
 let anchors=[null],anchor=null,returnMode='edit',undo=[],redo=[],saved=JSON.stringify({pages,anchors}),lastKey='',lastTime=0,copy=null,drag=null,space=false;
 const selectedItem=()=>pages[page].find(b=>b.id===selected);
-function snapshot(){return {drawing,sizes:structuredClone(sizes),pages:pages.map(list=>list.map(b=>b.kind?{...b}:structuredClone(b))),anchors:structuredClone(anchors),page,selected,pivot,more:[...more]}}
+function snapshot(){return {drawing,frames:{...frames},sizes:structuredClone(sizes),pages:pages.map(list=>list.map(b=>b.kind?{...b}:structuredClone(b))),anchors:structuredClone(anchors),page,selected,pivot,more:[...more]}}
 // A new box is provisional until the first non-whitespace input.
 let pendingBox=null;
 function committedPages(){
@@ -110,7 +111,7 @@ function travel(back){
  if(pendingBox){select(null);return}
  if(mode!=='edit')return;
  const from=back?undo:redo,to=back?redo:undo;if(!from.length)return;
- to.push(snapshot());let state=from.pop();pages=state.pages;anchors=state.anchors;drawing=state.drawing;setCardMode(false);
+ to.push(snapshot());let state=from.pop();pages=state.pages;frames=state.frames;anchors=state.anchors;drawing=state.drawing;setCardMode(false);
  if(JSON.stringify(sizes)!==JSON.stringify(state.sizes)){sizes=state.sizes;resetPageView()}
  page=state.page;selected=state.selected;more=state.more;pivot=state.pivot;lastKey='';tool='pick';render()
 }
@@ -149,6 +150,9 @@ function toggleLock(){
   record();stopEdit();
   for(const item of items){
    if(chains.has(item))rememberFallbacks(item,chains.get(item));
+   // Explicit unlock and re-lock use the current draft, even before the first save.
+   if(!item.kind&&!!item.locked!==lock&&(item.simulation?.correct||item.simulation?.draft_version))
+    item.simulation={...item.simulation,draft_version:3};
    item.locked=lock
   }
   inspect();paint();sync()
@@ -167,7 +171,7 @@ function toggleLock(){
 }
 function lockButton(){
  const locked=!!selected&&group().every(b=>b.locked);
- const button=ib('lockBlock',locked?'lock':'unlock',locked?'解锁笔迹':'锁定笔迹',toggleLock);
+ const button=ib('lockBlock',locked?'unlock':'lock',locked?'解锁笔迹':'锁定笔迹',toggleLock);
  button.dataset.action=button.getAttribute('aria-label');
  button.setAttribute('aria-pressed',String(locked));
  button.disabled=!!pendingBox||!selected;
@@ -391,6 +395,8 @@ function releasePaper(){
 }
 function paint(){ensurePaper();scheduleLayout();
  const url=source?.images.get('p'+page);
+ const [x,y,w,h]=paperBox(page);
+ Object.assign(paperImage.style,{left:x/pw()*100+'%',top:y/ph()*100+'%',width:w/pw()*100+'%',height:h/ph()*100+'%'});
  if(url!==shownPaper){
   shownPaper=url;
   if(url)paperImage.src=url;else paperImage.removeAttribute('src')
@@ -563,7 +569,7 @@ function syncControls(){
    continue
   }
   if(c===document.activeElement)continue;
-  const v=common(k);c.value=v??'';c.placeholder='混合'
+  const v=common(k);c.value=v==null?'':round(v);c.placeholder='混合'
  }
  if($('length'))$('length').textContent=scoped()?'已选 '+Array.from(b.text.slice(range.a,range.b)).length+' 字':Array.from(b.text.replace(/\s/g,'')).length+' 字';
  $('info').textContent=more.length?'已选 '+(more.length+1)+' 项':editID?'编辑文字':pageItemCounts(page)
@@ -573,7 +579,7 @@ function formatBar(m){
  for(const [id,delta,title] of [['sizeUp',.5,'增大字体'],['sizeDown',-.5,'减小字体']]){
   const bt=ib(id,'edit',title+' · 0.5 mm',()=>{
    const val=common('size')??style(selectedItem(),scoped()?range.a:0).size;
-   format({size:round(clamp(val+delta,2,20))})
+   format({size:round(clamp(val+delta,.001,2000))})
   });
   bt.replaceChildren(el('span','aa','A',el('sup','',delta>0?'+':'−')));m.append(bt)
  }
@@ -585,9 +591,9 @@ function formatBar(m){
 }
 
 function dimension(name,value,min,max,change,unit='mm',id=''){
- const input=el('input','pv-input');input.type='number';input.value=value;input.step=unit==='ms'?1:id==='penDown'?.01:.1;input.min=min;input.max=max;
+ const input=el('input','pv-input');input.type='number';input.value=round(value);input.step=unit==='ms'?1:id==='penDown'?.01:.1;input.min=min;input.max=max;
  if(id) input.id=id;
- input.onchange=()=>{let n=input.valueAsNumber;if(!Number.isFinite(n)){input.value=value;return}value=round(clamp(n,min,max));if(unit==='ms')value=Math.round(value);input.value=value;change(value)};
+ input.onchange=()=>{let n=input.valueAsNumber;if(!Number.isFinite(n)){input.value=round(value);return}value=round(clamp(n,min,max));if(unit==='ms')value=Math.round(value);input.value=value;change(value)};
  input.onkeydown=e=>{if(e.key==='Enter')input.blur()};
  return el('label','stack',name,el('div','dim',input,el('span','',unit)))
 }
@@ -934,6 +940,17 @@ function syncFontChain(block){
  const data=items.map(b=>b.text?currentInk(b):{fallbacks:[],menus:[]});
  // Keep the current controls mounted while a later keystroke is being laid out.
  if(data.some(entry=>!entry))return;
+ // Resolve alternative faces only for the active selection.
+ for(const [i,entry] of data.entries()){
+  if(!entry.deferred)continue;
+  entry.deferred=false;
+  const b=items[i],ctx=source;
+  requestNative('layout',{page:page+1,version:ctx.version,size:sizes[page],blocks:[b]}).then(([full])=>{
+   if(ctx!==source||currentInk(b)!==entry)return;
+   entry.menus=full.menus;
+   syncControls()
+  }).catch(e=>{if(ctx===source)warn(e.message)})
+ }
  const control=$('variantRate')?.closest('.variantControl');
  if(control){
   const cache=source.variantFonts??=new Map();
@@ -1057,7 +1074,7 @@ function showEditor(c,b,single){
  }
  const bar=el('div','');bar.id='formatTools';formatBar(bar);
  c.append(el('div','fontField',el('label','','字体'),el('div','fontChain',ft)),
-  el('div','fields metrics',metric('字体大小','size',2,20),metric('字间距','gap',0,12),metric('行距','line',2,40)),bar,
+  el('div','fields metrics',metric('字体大小','size',.001,2000),metric('字间距','gap',0,2000),metric('行距','line',.001,2000)),bar,
   rule(),simulationPanel(b));
  if(single){coords();c.append(rule(),fold('位置与尺寸',fields))}
  if(group().some(o=>o.locked)){
@@ -1126,6 +1143,10 @@ function fadeProperties(content){
   id:'propertiesIn',duration:190,delay:115,fill:'backwards',easing:'ease-out'
  })
 }
+function selectPageItems(items){
+ const [lead,...others]=items.map(item=>item.id);
+ select(lead??null,others,lead??null,items.length>0)
+}
 // Keep the header mounted. Only the scope and selection change between lists.
 function panelActions(host){
  if(host.panelActions)return host.panelActions;
@@ -1134,9 +1155,8 @@ function panelActions(host){
  const del=ib('delete','trash','删除笔迹',remove);
  const all=ib('selectAllStrokes','all','全选',()=>{
   const {ordered}=bar.scope;
-  const ids=ordered.every(chosen)?[]:ordered.map(b=>b.id);
-  const lead=ids.shift()??null;
-  select(lead,ids,lead,true)
+  if(ordered.every(chosen))select(null,[],null,true);
+  else selectPageItems(ordered)
  });
  const multi=ib('multiSelect','multi','多选笔迹',()=>{
   if(cardMode||more.length){select(null);return}
@@ -1155,8 +1175,9 @@ function panelActions(host){
   lock.inert=!many&&!drawOnly&&!singleText;
   lock.disabled=!!pendingBox||!items.length;
   if(lock.getAttribute('aria-pressed')!==String(locked)){
-   lock.replaceChildren(icon(locked?'lock':'unlock'));
+   lock.replaceChildren(icon(locked?'unlock':'lock'));
    lock.dataset.action=locked?'解锁笔迹':'锁定笔迹';
+   label(lock,lock.dataset.action);
    lock.setAttribute('aria-pressed',String(locked))
   }
   all.inert=!many;
@@ -1315,7 +1336,7 @@ function sync(){
  let b=selectedItem();
  syncProblem();
  if(b){
-  for(let k of ['x','y','w','h'])if($('field'+k)&&document.activeElement!==$('field'+k))$('field'+k).value=b[k]
+  for(let k of ['x','y','w','h'])if($('field'+k)&&document.activeElement!==$('field'+k))$('field'+k).value=round(b[k])
  }
  syncControls();mini(page)
 }
@@ -1333,6 +1354,7 @@ function pageItemCounts(i){
 function previewStatus(){
  return inkOnly==='route'?'浅色抬笔 · 深色落笔':'只读预览'
 }
+const routeCache=new Map();
 let pathRevision=0,routeSnake=null;
 function routeSerpentine(){
  return routeSnake??(settings.exportDefaults?settings.snake:!!options.serpentine)
@@ -1341,12 +1363,17 @@ const routeLayer=el('div','inkLayer routeLayer');
 routeLayer.hidden=true;sheet.append(routeLayer);
 async function showRoute(enabled){
  const version=++pathRevision;
- routeLayer.hidden=true;routeLayer.replaceChildren();
+ routeLayer.hidden=true;
  if(!enabled)return;
  const data=payload(),origin=anchors[page];
  data.options={...options,serpentine:routeSerpentine()};
  if(settings.exportDefaults)data.options.return_to_start=settings.back;
  try{
+  // Only send this page. Keep both ordered views, invalidated by any geometry or policy change.
+  data.pages=data.pages.map((items,i)=>i===page?items:[]);
+  const key=JSON.stringify([fontRevision(),data]);
+  const cached=routeCache.get(key);
+  if(cached){routeLayer.replaceChildren(cached);routeLayer.hidden=false;return}
   const lines=await requestNative('pathPreview',data);
   if(version!==pathRevision||mode!=='preview')return;
   const up=[],down=[],dots=[];
@@ -1364,6 +1391,8 @@ async function showRoute(enabled){
   routeLayer.innerHTML='<svg class="sheetSvg" viewBox="0 0 '+pw()+' '+ph()+'" fill="none" stroke-linejoin="round" stroke-linecap="round">'+
    '<path stroke="#aabdd1" stroke-width=".32" d="'+up.join('')+'"/>'+
    '<path stroke="#172d49" stroke-width=".43" d="'+down.join('')+dots.join('')+'"/></svg>';
+  routeCache.set(key,routeLayer.firstElementChild);
+  if(routeCache.size>2)routeCache.delete(routeCache.keys().next().value);
   routeLayer.hidden=false
  }catch(error){
   if(version===pathRevision){setPreviewLayer(false);warn(error.message)}
@@ -1386,7 +1415,7 @@ function render(){stopZoom();stopEdit();hideMenu();tap=null;
  root.dataset.mode=mode;$('toggleRail').hidden=mode==='anchor';
  let preview=mode==='preview',align=mode==='anchor',m=$('modes');m.className='group';
  const pr=$('preview');pr.replaceChildren(icon(preview?'edit':'eye'),el('span','txt',preview?'编辑':'预览'));label(pr,preview?'编辑 · Esc':'预览');pr.disabled=align;
- $('export').disabled=align;$('files').disabled=align;$('save').disabled=align;$('side').hidden=preview||align;
+ $('export').disabled=align;$('files').disabled=align;$('save').disabled=$('saveAs').disabled=align;$('side').hidden=preview||align;
  if(preview){
   if(!m.childElementCount)m.append(btn('叠加预览',()=>setPreviewLayer(false)),btn('纯笔迹',()=>setPreviewLayer(true)),btn('书写路径',()=>setPreviewLayer('route')));
   setPreviewLayer(inkOnly)
@@ -1678,14 +1707,18 @@ document.addEventListener('keydown',e=>{
   if(mode==='anchor')exitAnchor();else if(mode==='preview')switchPreview();else{document.activeElement?.blur();select(null);setTool('pick');if(innerWidth<=740){sideOpen=false;$('inspect').hidden=true;rememberPanels()}}return
  }
  if(e.target.matches('input,textarea,select,summary'))return;
+ if(ctrl&&k==='a'&&!e.shiftKey&&!e.altKey&&!e.target.isContentEditable){
+  e.preventDefault();
+  if(mode==='edit'&&!e.repeat)afterPolyline(()=>{
+   discardPending();
+   selectPageItems(readingOrder().filter(item=>!!item.kind===drawing))
+  });
+  return
+ }
  if(k==='pageup'||k==='pagedown'){e.preventDefault();if(mode!=='anchor')go(page+(k==='pageup'?-1:1));return}
  if(mode!=='edit')return;
  let b=selectedItem();
  if(ctrl){
-  if(k==='a'&&(drawing||cardMode)){
-   e.preventDefault();const ids=pages[page].filter(b=>!!b.kind===drawing).map(b=>b.id);
-   const lead=ids.shift()??null;select(lead,ids,lead,cardMode)
-  }
   if(k==='z'||k==='y'){e.preventDefault();travel(k==='z'&&!e.shiftKey)}
   if(k==='c'&&b){e.preventDefault();copyBlocks()}
   if(k==='v'&&copy){e.preventDefault();duplicate(copy)}
@@ -1825,7 +1858,7 @@ function paperDialog(create=false,onDefault=null,initial=settings.paper){
  const flip=ib('swapPaper','roll','交换宽高',()=>setSize(height.value,width.value));
  const fields=el('div','fields paperFields',field('宽度',width,'paperWidth'),flip,field('高度',height,'paperHeight'));
  selectSize.autofocus=true;
- const d=dialog(onDefault?'默认纸张大小':create?'新建空白底稿':'更改纸张大小',col(el('label','stack','纸张预设',selectSize),
+ const d=dialog(onDefault?'默认纸张大小':create?'新建工程':'更改纸张大小',col(el('label','stack','纸张预设',selectSize),
   fields,note,row(btn('取消',()=>d.close()),ok)));
  d.addEventListener('close',()=>clearTimeout(warnLater));
  function setSize(w,h){width.value=w;height.value=h;syncSize()}
@@ -1835,7 +1868,7 @@ function paperDialog(create=false,onDefault=null,initial=settings.paper){
   selectSize.setChoice(preset[0]);
   message='';
   if(![w,h].every(n=>n>=6&&n<=2000))message='宽度和高度须在 6–2000 mm 之间。';
-  else if(!create&&pages[page].some(b=>b.x+b.w>round(w)+.001||b.y+b.h>round(h)+.001))
+  else if(!create&&!settings.fitInk&&pages[page].some(b=>b.x+b.w>round(w)+.001||b.y+b.h>round(h)+.001))
    message='新纸张放不下本页的笔迹，请先调整位置或增大纸张。';
   clearTimeout(warnLater);
   if(message){
@@ -1844,16 +1877,23 @@ function paperDialog(create=false,onDefault=null,initial=settings.paper){
   }else d.querySelector('.dialogWarning')?.classList.remove('visible');
   ok.disabled=!create&&round(w)===round(pw())&&round(h)===round(ph());
   note.hidden=create;
-  if(!create)note.textContent='仅更改第 '+(page+1)+' 页。'+(source.blank?'':'底稿会按新宽高铺满纸张，请核对实物比例。')+
-   '笔迹位置和字号保持不变。'+(anchors[page]?'更改后需重新标定原点。':'')
+  if(!create)note.textContent='仅更改第 '+(page+1)+' 页。'+(source.blank?'':settings.fitInk?'底稿与笔迹同步缩放。':'底稿会按新宽高铺满纸张，请核对实物比例。')+
+   (settings.fitInk?'笔迹等比居中，锁定区也会缩放。':'笔迹位置和字号保持不变。')+(anchors[page]?'更改后需重新标定原点。':'')
  }
  function apply(){
   syncSize();if(message||ok.disabled)return;
   const size=[round(width.valueAsNumber),round(height.valueAsNumber)];
   d.close();
   if(onDefault){onDefault(size);return}
-  if(create){loadDocument('blank',{size});return}
-  record();sizes[page]=size;anchors[page]=null;resetPageView();render()
+  if(create){openDocument('blank',{size});return}
+  if(!settings.fitInk){
+   record();delete frames[page+1];sizes[page]=size;anchors[page]=null;resetPageView();render();return
+  }
+  perform(async()=>{
+   const result=await requestNative('fitPage',{...payload(),target:size});
+   record();frames[page+1]=result.frame;pages[page]=result.blocks;
+   sizes[page]=size;anchors[page]=null;resetPageView();render()
+  })
  }
  d.onkeydown=e=>{
   if(e.key==='Enter'&&e.target.matches('input')){e.preventDefault();apply()}
@@ -1910,10 +1950,16 @@ let sizes=[[210,297]],source=null,modeStyle=el('style','');
 document.head.append(modeStyle);
 const pw=(p=page)=>sizes[p][0],ph=(p=page)=>sizes[p][1];
 const cue=el('span','',icon('right'),'原点');cue.id='originCue';cue.hidden=true;view.append(cue);
+function paperBox(i){
+ const w=pw(i),h=ph(i),[fw,fh]=frames[i+1]||[w,h];
+ const scale=Math.min(w/fw,h/fh);
+ return [(w-fw*scale)/2,(h-fh*scale)/2,fw*scale,fh*scale]
+}
 function backdrop(i,full){
  if(!source||source.blank)return '';
  const url=source.images.get((full?'p':'t')+i)||source.images.get('p'+i);
- return url?'<image href="'+url+'" x="0" y="0" width="'+pw(i)+'" height="'+ph(i)+'" preserveAspectRatio="none"/>':''
+ const [x,y,w,h]=paperBox(i);
+ return url?'<image href="'+url+'" x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" preserveAspectRatio="none"/>':''
 }
 function ensurePaper(){
  const ctx=source,i=page;

@@ -17,8 +17,10 @@ import json
 import math
 import os
 import re
+import tempfile
 from collections import OrderedDict
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -66,7 +68,7 @@ FONT_COLLECTION_SCHEMA = "paperink.favorite-font-collection/1"
 FONT_MEMBER_SCHEMA = "paperink.favorite-font-member/1"
 # Keep only the active handwriting templates in memory. Frozen project layouts
 # already carry their own geometry and never need the template again.
-FONT_CACHE_LIMIT = 2
+FONT_CACHE_LIMIT = 3
 POSITION_TOLERANCE_MM = 0.001
 
 
@@ -110,19 +112,53 @@ def _finite(value: Any, name: str) -> float:
     return result
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    path = path.resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(".%s.%s.tmp" % (path.name, os.getpid()))
+@contextmanager
+def _project_lock(path):
+    # OS releases the lock on process exit. Never unlink another writer's lock.
     try:
-        with temp.open("xb") as handle:
+        if os.name == "nt":
+            fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_EXCL | os.O_TEMPORARY | os.O_RDWR)
+        else:
+            import fcntl
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                os.close(fd)
+                raise
+    except (FileExistsError, PermissionError) as exc:
+        raise PaperInkError("工程正在保存或目录不可写，请稍后重试") from exc
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None) -> None:
+    path = path.absolute() if create_only else path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, path)
+        if expected_digest is not None:
+            # Serialize cooperating writers and check *after* staging the new bytes.
+            with _project_lock(path):
+                if not path.is_file() or digest_bytes(path.read_bytes()) != expected_digest:
+                    raise PaperInkError("工程文件已在外部更改，请另存为")
+                os.replace(temp, path)
+        elif not create_only:
+            os.replace(temp, path)
+        elif os.name == "nt":
+            # Windows rename fails if another writer has claimed the destination.
+            os.rename(temp, path)
+        else:
+            os.link(temp, path)
     finally:
-        if temp.exists():
-            temp.unlink()
+        temp.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -470,10 +506,16 @@ class Calibration:
         raise PaperInkError("标定记录版本不受支持")
 
 
-def validate_styles(text, gap, runs, paragraphs):
+MIN_TEXT_MM = .001
+MAX_TEXT_MM = 2000
+
+
+def validate_styles(text, gap, runs, paragraphs, size, line):
     """Offsets use UTF-16 units, matching textarea selections on Windows."""
-    if not 0 <= _finite(gap, "字间距") <= 12:
-        raise PaperInkError("字间距应在 0–12 mm 之间")
+    if not all(MIN_TEXT_MM <= _finite(v, "字号或行距") <= MAX_TEXT_MM for v in (size, line)):
+        raise PaperInkError("字号或行距不在可用范围")
+    if not 0 <= _finite(gap, "字间距") <= MAX_TEXT_MM:
+        raise PaperInkError("字间距应在 0–2000 mm 之间")
     if not isinstance(runs, dict) or not isinstance(paragraphs, dict):
         raise PaperInkError("局部格式记录无效")
     if not runs and not paragraphs:
@@ -493,7 +535,7 @@ def validate_styles(text, gap, runs, paragraphs):
                     if not isinstance(value, str) or not value:
                         raise PaperInkError("局部字体无效")
                 else:
-                    lo, hi = {"size": (2, 20), "gap": (0, 12), "line": (2, 40)}[key]
+                    lo, hi = (0 if key == "gap" else MIN_TEXT_MM), MAX_TEXT_MM
                     if not lo <= _finite(value, key) <= hi:
                         raise PaperInkError("局部排版参数超出范围")
 
@@ -537,11 +579,14 @@ class FillItem:
     @staticmethod
     def validate_simulation(settings):
         limits = {"variant_rate": (0, 100), "vertical": (0, 100), "rate": (0, 100), "strength": (0, 100),
-                  "pair": (0, 100), "swap": (0, 100), "height": (25, 75), "gap": (0, 5)}
-        if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct"}:
+                  "pair": (0, 100), "swap": (0, 100), "height": (25, 75), "gap": (0, 5), "stroke_scale": (.001, 1000)}
+        if not isinstance(settings, dict) or not settings.keys() <= limits.keys() | {"seed", "correct", "draft_version"}:
             raise PaperInkError("手写模拟参数无效")
         if not isinstance(settings.get("correct", False), bool):
             raise PaperInkError("随机涂改开关无效")
+        version = settings.get("draft_version", 3)
+        if type(version) is not int or version not in (1, 2, 3):
+            raise PaperInkError("随机涂改版本无效")
         seed = settings.get("seed", 71)
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise PaperInkError("随机涂改种子无效")
@@ -574,7 +619,8 @@ class FillItem:
             checked.setdefault("runs", {})
             checked.setdefault("paragraphs", {})
         validate_styles(checked.get("text", self.text), checked.get("letter_spacing_mm", self.letter_spacing_mm),
-                        checked.get("runs", self.runs), checked.get("paragraphs", self.paragraphs))
+                        checked.get("runs", self.runs), checked.get("paragraphs", self.paragraphs),
+                        checked.get("font_size_mm", self.font_size_mm), checked.get("line_height_mm", self.line_height_mm))
         if "variation_enabled" in checked and not isinstance(checked["variation_enabled"], bool):
             raise PaperInkError("手写变化开关必须是明确的勾选状态")
         if "variation_seed" in checked:
@@ -651,8 +697,19 @@ class FillItem:
             raise PaperInkError("工程填写区的尺寸和排版参数必须大于零")
         if not all(isinstance(getattr(obj, a), str) for a in ("id", "text", "align", "layout_state", "write_state")):
             raise PaperInkError("填写块字段类型错误")
-        validate_styles(obj.text, obj.letter_spacing_mm, obj.runs, obj.paragraphs)
+        validate_styles(obj.text, obj.letter_spacing_mm, obj.runs, obj.paragraphs,
+                        obj.font_size_mm, obj.line_height_mm)
         return obj
+
+
+def background_box_mm(doc, page_number):
+    width, height = doc.page_sizes_mm[page_number - 1]
+    frame = getattr(doc, "fit_frames", {}).get(str(page_number))
+    if not frame:
+        return 0, 0, width, height
+    scale = min(width / frame[0], height / frame[1])
+    dx, dy = (width - frame[0] * scale) / 2, (height - frame[1] * scale) / 2
+    return dx, dy, width - dx, height - dy
 
 
 class Document:
@@ -717,6 +774,12 @@ class Document:
             raise PaperInkError("纸张宽高须在 6–2000 mm 之间")
         return size
 
+    def checked_frames(self, frames):
+        if not isinstance(frames, dict) or any(not isinstance(k, str) or not re.fullmatch(r"[1-9][0-9]{0,8}", k)
+                                               or int(k) > self.page_count for k in frames):
+            raise PaperInkError("纸张适配记录无效")
+        return {k: self.paper_size(size, self.pdf_page_sizes_mm[int(k)-1]) for k, size in frames.items()}
+
     def checked_sizes(self, sizes):
         if not isinstance(sizes, list) or len(sizes) != self.page_count:
             raise PaperInkError("纸张尺寸与底稿页数不符")
@@ -733,24 +796,39 @@ class Document:
     def open_pdf(cls, pdf_path, catalog):
         return cls(Path(pdf_path), catalog)
 
-    def render(self, page_number: int, dpi: int = 110) -> bytes:
+    def render(self, page_number: int, dpi: int = 110, *, raw=False) -> bytes:
         if page_number is not None:
             self._check_page(page_number)
         if not isinstance(dpi, int) or not 36 <= dpi <= 300:
             raise PaperInkError("渲染 DPI 必须在 36–300 之间")
         width, height = self.page_sizes_mm[page_number - 1]
-        key = (page_number, dpi, self.pdf_sha256, width, height)
+        box = None if raw else background_box_mm(self, page_number)
+        key = (page_number, dpi, self.pdf_sha256, width, height, box)
         if key not in self._render_cache:
             pdf = fitz.open(stream=self._source_bytes, filetype="pdf")
             try:
                 page = pdf.load_page(page_number - 1)
-                if [width, height] == self.pdf_page_sizes_mm[page_number - 1]:
+                fitted = box and box != (0, 0, width, height)
+                if fitted:
+                    scale = min(dpi / 25.4, 6000 / max(width, height))
+                    pw, ph = math.ceil(width * scale), math.ceil(height * scale)
+                    sx, sy = pw / width, ph / height
+                    left, top, right, bottom = box
+                    # Page.rect already reflects CropBox and clockwise rotation.
+                    matrix = fitz.Matrix((right - left) * sx / page.rect.width, 0, 0,
+                                         (bottom - top) * sy / page.rect.height, left * sx, top * sy)
+                elif [width, height] == self.pdf_page_sizes_mm[page_number - 1]:
                     scale = min(dpi / 72.0, 6000 / max(page.rect.width, page.rect.height))
                     matrix = fitz.Matrix(scale, scale)
                 else:
                     scale = min(dpi / 25.4, 6000 / max(width, height))
                     matrix = fitz.Matrix(width * scale / page.rect.width, height * scale / page.rect.height)
                 pix = page.get_pixmap(matrix=matrix, alpha=False, colorspace=fitz.csRGB)
+                if fitted:
+                    sheet = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, pw, ph), False)
+                    sheet.clear_with(255)
+                    sheet.copy(pix, sheet.irect)
+                    pix = sheet
                 data = pix.tobytes("png")
                 if len(self._render_cache) >= 12:
                     old = self._render_cache.pop(next(iter(self._render_cache)))
@@ -789,7 +867,8 @@ class Document:
         defaults.update(params)
         FillItem.validate_simulation(defaults.get("simulation", {}))
         validate_styles(defaults.get("text", ""), defaults.get("letter_spacing_mm", 0),
-                        defaults.get("runs", {}), defaults.get("paragraphs", {}))
+                        defaults.get("runs", {}), defaults.get("paragraphs", {}),
+                        defaults["font_size_mm"], defaults["line_height_mm"])
         if defaults["font_key"] not in self.catalog.fonts:
             raise PaperInkError("手写字体不存在：%s" % defaults["font_key"])
         item_id = "fill-%03d" % self.next_id
@@ -821,8 +900,6 @@ class Document:
             raise PaperInkError("填写区至少为 1 × 1 毫米")
         if candidate.x_mm < 0 or candidate.y_mm < 0 or candidate.x_mm + candidate.width_mm > page_w + POSITION_TOLERANCE_MM or candidate.y_mm + candidate.height_mm > page_h + POSITION_TOLERANCE_MM:
             raise PaperInkError("填写区必须完整位于纸张内")
-        if candidate.font_size_mm < 2 or candidate.line_height_mm < candidate.font_size_mm * 0.5:
-            raise PaperInkError("字号或行距不在可用范围")
         if candidate.align not in ("left", "center", "right"):
             raise PaperInkError("对齐方式无效")
         if any(k not in self.catalog.fonts for k in candidate.fallback_fonts):
@@ -901,6 +978,10 @@ class Document:
         left, top, w, h = item.x_mm, item.y_mm, item.width_mm, item.height_mm
         missing, overflow, placements, content = set(), False, [], []
         page_w, page_h = self.page_sizes_mm[item.page_number - 1]
+        if item.locked:
+            version = item.simulation.get("draft_version")
+            legacy = legacy or version == 1
+            em_center = em_center or version == 2
         corrections = correction_choices(item, legacy=legacy)
         variant_rate = item.simulation.get("variant_rate", 0)
         previous = {}
@@ -1218,9 +1299,14 @@ class Document:
                 groups.append((glyph.get("row_top_mm", y), x, item["id"], group))
         # Allow for a small vertical offset between independently drawn boxes.
         rows = []
+        line_tops = {}
         for entry in sorted(groups, key=lambda g: g[0]):
-            if not rows or entry[0] - rows[-1][0][0] > 1:
+            top, _, block, _ = entry
+            # A tolerance may align adjacent boxes, never two lines of one box.
+            if not rows or top - rows[-1][0][0] > 1 or line_tops.get(block, top) != top:
                 rows.append([])
+                line_tops.clear()
+            line_tops[block] = top
             rows[-1].append(entry)
         for index, row in enumerate(rows):
             for _, _, fill_id, group in sorted(row, key=lambda g: g[1], reverse=bool(index % 2)):
@@ -1404,6 +1490,7 @@ class Document:
             schema = DRAWING_SCHEMA
         return {
             **({"drawings_by_page": drawings} if drawings else {}),
+            **({"fit_frames": self.fit_frames} if getattr(self, "fit_frames", {}) else {}),
             "schema": schema,
             **({"pdf_page_sizes_mm": copy.deepcopy(self.pdf_page_sizes_mm)} if schema in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA) else {}),
             "pdf_sha256": self.pdf_sha256, "page_count": self.page_count,
@@ -1423,8 +1510,9 @@ class Document:
         actual = digest_bytes(self.pdf_path.read_bytes())
         return {"expected_pdf_sha256": project.get("pdf_sha256"), "actual_pdf_sha256": actual, "matches": project.get("pdf_sha256") == actual, "project_page_count": project.get("page_count"), "actual_page_count": self.page_count}
 
-    def save_project(self, project_path: Path | str, pdf_path: Path | str | None = None, current_page: int = 1) -> None:
-        target = Path(project_path).resolve()
+    def save_project(self, project_path: Path | str, pdf_path: Path | str | None = None,
+                     current_page: int = 1, *, create_only=False, expected_digest=None) -> str:
+        target = Path(project_path).absolute() if create_only else Path(project_path).resolve()
         if target.suffix.lower() not in (".plx", ".paperink"):
             raise PaperInkError("工程文件必须使用 .plx 后缀")
         if target == self.pdf_path:
@@ -1437,20 +1525,32 @@ class Document:
                 if digest_bytes(relative.read_bytes()) != self.pdf_sha256:
                     raise PaperInkError("工程目录已有同名但内容不同的 PDF，未覆盖；请另选工程名。")
                 pdf_path = relative
+        created_pdf = None
         data = self.to_project(current_page)
         data["pdf_filename"] = self.pdf_path.name
         if pdf_path is not None:
-            source = Path(pdf_path).resolve()
-            if source == self.pdf_path or (source.exists() and source.samefile(self.pdf_path)):
+            source = Path(pdf_path).absolute()
+            if source.is_symlink():
+                raise FileExistsError(source)
+            if source == self.pdf_path or (source.exists() and self.pdf_path.exists() and source.samefile(self.pdf_path)):
                 raise PaperInkError("新副本必须和只读底稿分开")
             if source.exists():
                 if digest_bytes(source.read_bytes()) != self.pdf_sha256:
                     raise PaperInkError("目标 PDF 已存在且内容不同，未覆盖")
             else:
-                _atomic_write(source, self._source_bytes)
+                created_pdf = source
             data["pdf_filename"] = source.name
         encoded = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-        _atomic_write(target, encoded)
+        if created_pdf:
+            _atomic_write(created_pdf, self._source_bytes, create_only=True)
+        try:
+            _atomic_write(target, encoded, create_only=create_only, expected_digest=expected_digest)
+        except (OSError, PaperInkError) as exc:
+            if created_pdf:
+                # A second writer could already reference or have replaced the PDF.
+                raise PaperInkError(f"工程未保存，未删除新建的底稿副本：{created_pdf.name}") from exc
+            raise
+        return digest_bytes(encoded)
 
     @classmethod
     def load_project(cls, project_path: Path | str, pdf_path: Path | str | None, catalog: GlyphCatalog) -> tuple["Document", int]:
@@ -1458,7 +1558,8 @@ class Document:
         if project_path.suffix.lower() not in (".plx", ".paperink") or not project_path.is_file():
             raise PaperInkError("请选择有效的 .plx 工程文件")
         try:
-            project = json.loads(project_path.read_text(encoding="utf-8"))
+            project_bytes = project_path.read_bytes()
+            project = json.loads(project_bytes.decode("utf-8"))
         except (ValueError, UnicodeError) as exc:
             raise PaperInkError("工程文件损坏：%s" % exc) from exc
         if project.get("schema") not in SUPPORTED_SCHEMAS:
@@ -1482,6 +1583,7 @@ class Document:
         doc = cls(pdf_path, catalog, source_bytes=source_bytes)
         if project.get("page_count") != doc.page_count:
             raise PaperInkError("工程页数与 PDF 不一致，禁止套用")
+        doc.fit_frames = doc.checked_frames(project.get("fit_frames", {}))
         recorded_catalog = project.get("catalog_sha256")
         if recorded_catalog != catalog.source_sha256 and recorded_catalog not in catalog.compatible_project_sha256s:
             raise PaperInkError("字体资产版本与工程保存时不同，禁止静默替换字形")
@@ -1532,7 +1634,8 @@ class Document:
                     raise PaperInkError("绘迹页号无效")
                 page = int(key)
                 doc._check_page(page)
-                doc.drawings[page] = checked_drawings(records, doc.page_sizes_mm[page-1], seen)
+                doc.drawings[page] = checked_drawings(records, doc.page_sizes_mm[page-1], seen,
+                                                      precision=12 if key in doc.fit_frames else 3)
         for key, data in project.get("calibrations", {}).items():
             page = int(key)
             doc._check_page(page)
@@ -1561,4 +1664,5 @@ class Document:
         current = project.get("current_page", 1)
         doc._check_page(current)
         doc._ensure_layout()
+        doc.project_digest = digest_bytes(project_bytes)
         return doc, current

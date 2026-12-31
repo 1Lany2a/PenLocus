@@ -166,7 +166,7 @@ def correction_choices(item, *, legacy=False):
             for pos in letters[:count]}
 
 
-def _crossout(left, right, centers, size, force, seed):
+def _crossout(left, right, centers, size, force, seed, unit=1):
     """One continuous gesture, with irregular bends and rounded changes of direction."""
     rng = random.Random(seed)
     passes = 1 + int(force >= .45) + int(force >= .8)
@@ -200,10 +200,10 @@ def _crossout(left, right, centers, size, force, seed):
         if len(centers) == 2:
             # Follow both glyphs when adjacent letters use different sizes or fonts.
             x2, other = centers[1]
-            t = min(1, max(0, (x - x1) / max(.01, x2 - x1)))
+            t = min(1, max(0, (x - x1) / max(.01 * unit, x2 - x1)))
             mid += (other - mid) * t * t * (3 - 2 * t)
         y = mid + min(.23 * size, max(-.23 * size, offset))
-        if not stroke or math.dist(stroke[-1], (x, y)) >= .01:
+        if not stroke or math.dist(stroke[-1], (x, y)) >= .01 * unit:
             stroke.append([round(x, 6), round(y, 6)])
 
     # Sample a Catmull-Rom curve through the gesture, keeping its turns in the draft.
@@ -310,5 +310,5 @@ def corrected_strokes(group, shift, seed, settings, mistakes, *, legacy=False, e
     # Reach across the reserved cell, leaving the rewrite gap clear.
     left = first["origin_mm"][0] - shift
     right = first["origin_mm"][0] - settings.get("gap", .6)
-    draft.append(_crossout(left, right, centers, min(heights), force, seed))
+    draft.append(_crossout(left, right, centers, min(heights), force, seed, settings.get("stroke_scale", 1)))
     return draft

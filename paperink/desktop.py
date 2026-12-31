@@ -7,6 +7,8 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import re
+from collections import OrderedDict
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
@@ -252,12 +254,30 @@ class Session:
                 origins.append(dict(x=x, y=y, suggested=True))
             else:
                 origins.append(dict(zip(("x", "y"), cal.origin_page_mm)) if cal and cal.is_valid else None)
+        self.project = path if action == "open" and path.suffix.lower() == ".plx" else None
+        self.project_digest = doc.project_digest if self.project else None
+        self.layouts = OrderedDict()
+        self.layout_points = 0
         self.doc, self.keys, self.fonts = doc, keys, fonts
         self.multiform = {}
         self.blank = action == "blank"
         self.version += 1
         self.review = None
-        return dict(version=self.version, pages=pages, first=current - 1, anchors=origins, sizes=copy.deepcopy(doc.page_sizes_mm),
+        # Display-only first frame. No SVG markup or browser coordinates enter the writer.
+        initial = {}
+        for item in doc.fills(current):
+            if item.layout_state != "valid" or not item.layout:
+                continue
+            try:
+                data = ink_data(item.layout)
+                if not re.fullmatch(r"[M0-9., +eE-]*", data["path"]):
+                    continue
+                data["dots"] = [[_finite(x, "X"), _finite(y, "Y")] for x, y in data["dots"]]
+                initial[int(item.id[5:])] = data
+            except (TypeError, KeyError, IndexError, ValueError, PaperInkError):
+                continue
+        return dict(initialInk=initial, project=self.project.name if self.project else None,
+                    frames=getattr(doc, "fit_frames", {}), version=self.version, pages=pages, first=current - 1, anchors=origins, sizes=copy.deepcopy(doc.page_sizes_mm),
                     name="空白底稿" if action == "blank" else doc.pdf_path.name, blank=action == "blank",
                     fontErrors=self.library.skipped if self.library else 0,
                     fonts=list(self.fonts.values()), options=doc.export_job_options(), nextId=doc.next_id)
@@ -309,7 +329,7 @@ class Session:
 
     def restore_locked(self, doc, item, lines=None):
         """Use the old correction algorithm only when it reproduces the saved ink."""
-        if not item.locked or not item.simulation.get("correct"):
+        if not item.locked or not item.simulation.get("correct") or "draft_version" in item.simulation:
             return
         original = next((i for i in self.doc.fills(item.page_number) if i.id == item.id), None)
         if not original or not original.locked or original.layout_state != "valid":
@@ -322,11 +342,16 @@ class Session:
             old_lines = [] if lines is not None else None
             data = doc._layout(item, lines=old_lines, **compatibility)
             if data["state"] == "valid" and data == original.layout:
+                item.simulation["draft_version"] = 1 if compatibility.get("legacy") else 2
                 item.layout, item.layout_state = data, "valid"
                 item.layout_sha256 = digest_obj(data)
                 if lines is not None:
                     lines.extend(old_lines)
-                return
+                return True
+
+    def layout_key(self, doc, item, block, policy):
+        return digest_obj([item.to_dict(), block.get("fallbacks", []), policy,
+                           doc.page_sizes_mm[item.page_number - 1], len(self.keys)])
 
     def snapshot(self, state, *, single=False, selected=None):
         # Share immutable PDF bytes and native glyph cache, never accept frozen paths from JS.
@@ -335,6 +360,7 @@ class Session:
         doc.drawings = {}
         seen = set()
         doc.page_sizes_mm = doc.checked_sizes(state.get("sizes", doc.page_sizes_mm))
+        doc.fit_frames = doc.checked_frames(state.get("frames", {}))
         pages = state["pages"]
         if len(pages) != doc.page_count or len(state["anchors"]) != doc.page_count:
             raise PaperInkError("底稿页数已变化")
@@ -347,15 +373,21 @@ class Session:
                     drawings.append(block)
                     continue
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
-                self.font_plan(item, block, state.get("fontPolicy", {}))
-                self.restore_locked(doc, item)
+                policy = state.get("fontPolicy", {})
+                hit = self.layouts.get(self.layout_key(doc, item, block, policy))
+                if hit is not None:
+                    item = copy.copy(hit[0])
+                else:
+                    self.font_plan(item, block, policy)
+                    self.restore_locked(doc, item)
                 if item.id in seen:
                     raise PaperInkError("书写区编号重复")
                 seen.add(item.id)
                 items.append(item)
             doc._fills[p] = items
             if drawings:
-                doc.drawings[p] = checked_drawings(drawings, doc.page_sizes_mm[p-1], seen)
+                doc.drawings[p] = checked_drawings(drawings, doc.page_sizes_mm[p-1], seen,
+                                                   precision=12 if str(p) in doc.fit_frames else 3)
             origin = state["anchors"][p - 1]
             if origin is not None:
                 old = self.doc.calibrations.get(p)
@@ -373,17 +405,36 @@ class Session:
                                return_to_start=opts["return_to_start"], dot_dwell_ms=opts["dot_dwell_ms"])
         return doc
 
-    def save(self, doc, p):
-        dest = self.pick("plx", "PenLocus.plx")
+    def save(self, doc, p, save_as=False):
+        current = self.project
+        dest = self.pick("plx", "PenLocus.plx") if save_as or not current else current
         if not dest:
             return None
+        new_file = save_as or not current
+        if new_file and os.path.lexists(dest):
+            raise PaperInkError("工程文件已存在，请另选名称")
+        if not new_file:
+            if not current.is_file() or digest_bytes(current.read_bytes()) != self.project_digest:
+                raise PaperInkError("工程文件已在外部更改，请另存为")
         pdf = None
         if (self.blank or doc.pdf_path.parent != dest.parent or not doc.pdf_path.is_file()
                 or digest_bytes(doc.pdf_path.read_bytes()) != doc.pdf_sha256):
             pdf = dest.with_suffix(".pdf")
-            if pdf == doc.pdf_path:
-                pdf = dest.with_suffix(".source.pdf")
-        doc.save_project(dest, pdf, current_page=p)
+            index = 1
+            while pdf == doc.pdf_path or os.path.lexists(pdf):
+                suffix = ".source.pdf" if index == 1 else f".source-{index}.pdf"
+                pdf = dest.with_suffix(suffix)
+                index += 1
+        try:
+            saved_digest = doc.save_project(dest, pdf, current_page=p, create_only=new_file,
+                                            expected_digest=None if new_file else self.project_digest)
+        except FileExistsError as exc:
+            raise PaperInkError("文件名已被占用，请重新保存") from exc
+        if pdf:
+            self.blank = False
+            self.doc.pdf_path = pdf
+        self.project = dest
+        self.project_digest = saved_digest
         return dest.name
 
     def export_pages(self, op, state):
@@ -451,6 +502,87 @@ class Session:
             self.review = None
         return paths[0].name if len(paths) == 1 else f"{len(paths)} 个文件"
 
+    def fit_page(self, state):
+        """Transform native mm geometry about the sheet centre, before calibration."""
+        p = state["page"]
+        old = self.snapshot(state, single=True)
+        w, h = old.page_sizes_mm[p-1]
+        tw, th = old.paper_size(state["target"])
+        frame = old.fit_frames.get(str(p), [w, h])
+        # Reuse the original aspect ratio across portrait/landscape round trips.
+        blocks = copy.deepcopy(state["pages"][p-1])
+        fw, fh = frame
+        unit = min(w/fw, h/fh)
+        # Keep the background reference even if ink was added in a side margin.
+        originals = {item.id: item for item in old.fills(p)}
+        factor = min(tw/fw, th/fh)/unit
+
+        def scale(v):
+            return round(_finite(v, "尺寸") * factor, 12)
+
+        for b in blocks:
+            b["x"] = round((b["x"]-w/2)*factor+tw/2, 12)
+            b["y"] = round((b["y"]-h/2)*factor+th/2, 12)
+            if min(b["x"], b["y"]) < -1e-8:
+                raise PaperInkError("缩放后笔迹超出范围，请调整纸张大小")
+            b["x"], b["y"] = max(0, b["x"]), max(0, b["y"])
+            for k in ("w", "h", "size", "line", "gap", "dash_pitch", "hatch_pitch"):
+                if k in b:
+                    b[k] = scale(b[k])
+            if "kind" in b:
+                for k in ("paths", "solid_paths"):
+                    if k in b:
+                        b[k] = [[[scale(x), scale(y)] for x, y in line] for line in b[k]]
+                        # Editing rounds local points. The writer rounds absolute page points.
+                        for line in b[k]:
+                            previous = None
+                            for x, y in line:
+                                point = (round(x, 3), round(y, 3))
+                                absolute = (round(b["x"]+x, 3), round(b["y"]+y, 3))
+                                if previous and (point == previous[0] or absolute == previous[1]):
+                                    raise PaperInkError("缩放后相邻绘迹点在 0.001 mm 精度下重合，请增大纸张")
+                                previous = point, absolute
+                continue
+            for styles in (b.get("runs", {}), b.get("paras", {})):
+                for style in styles.values():
+                    for key in ("size", "gap", "line"):
+                        if key in style:
+                            style[key] = scale(style[key])
+            sim = b.get("simulation", {})
+            version = originals[f"fill-{b['id']:03d}"].simulation.get("draft_version")
+            if version and b.get("locked"):
+                sim["draft_version"] = version
+            if sim.get("correct") or "gap" in sim:
+                sim["gap"] = scale(sim.get("gap", .6))
+                sim["stroke_scale"] = scale(sim.get("stroke_scale", 1))
+        pages, sizes, anchors = list(state["pages"]), list(state["sizes"]), list(state["anchors"])
+        pages[p-1], sizes[p-1], anchors[p-1] = blocks, [tw, th], None
+        frames = {**old.fit_frames, str(p): frame}
+        new = self.snapshot(dict(state, pages=pages, sizes=sizes, anchors=anchors, frames=frames), single=True)
+        old._ensure_layout(p)
+        new._ensure_layout(p)
+        for a, b in zip(old.fills(p), new.fills(p), strict=True):
+            if a.layout_state != "valid":
+                continue
+            if b.layout_state != "valid":
+                raise PaperInkError("缩放后笔迹超出范围，请调整纸张大小")
+            # Reject rewraps and changed locked corrections instead of silently moving ink.
+            left, right = a.layout["placements"], b.layout["placements"]
+            if len(left) != len(right) or any(
+                    x["glyph_id"] != y["glyph_id"] or
+                    abs((x["origin_mm"][0]-w/2)*factor+tw/2-y["origin_mm"][0]) > .002 or
+                    abs((x["origin_mm"][1]-h/2)*factor+th/2-y["origin_mm"][1]) > .002
+                    for x, y in zip(left, right)):
+                raise PaperInkError("缩放将改变文字布局，已保留原尺寸")
+            if a.locked:
+                for x, y in zip(left, right):
+                    src, dst = x["strokes_mm"], y["strokes_mm"]
+                    if len(src) != len(dst) or any(len(u) != len(v) or any(
+                            abs((i-w/2)*factor+tw/2-k) > .002 or abs((j-h/2)*factor+th/2-l) > .002
+                            for (i, j), (k, l) in zip(u, v)) for u, v in zip(src, dst)):
+                        raise PaperInkError("锁定笔迹无法等比缩放，已保留原尺寸")
+        return dict(blocks=blocks, frame=frame)
+
     def execute(self, op, state):
         if op in ("blank", "open", "import"):
             return self.open(op, state.get("size", (210, 297)))
@@ -458,6 +590,8 @@ class Session:
             raise PaperInkError("底稿已切换，请重试")
         p = state["page"]
         self.doc._check_page(p)
+        if op == "fitPage":
+            return self.fit_page(state)
         if op in ("drawingEffect", "eraseDrawings"):
             size = self.doc.paper_size(state["size"], self.doc.pdf_page_sizes_mm[p-1])
             drawings = checked_drawings(state["items"], size, set())
@@ -492,7 +626,7 @@ class Session:
             self.fonts[key] = face["name"]
             return list(self.fonts.values())
         if op == "render":
-            raw = self.doc.render(p, 36 if state["small"] else 155)
+            raw = self.doc.render(p, 36 if state["small"] else 155, raw=True)
             return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
         if op == "layout":
             doc = copy.copy(self.doc)
@@ -502,10 +636,21 @@ class Session:
             result = []
             for block in state["blocks"]:
                 item = self.item(p, block, doc.page_sizes_mm[p - 1])
-                menus, skipped = self.font_plan(item, block, state.get("fontPolicy", {}), with_menus=True)
+                policy = state.get("fontPolicy", {})
+                key = self.layout_key(doc, item, block, policy)
+                menus, skipped = self.font_plan(item, block, policy, with_menus=block["id"] in state.get("menuIds", [block["id"]]))
                 lines = []
                 self.restore_locked(doc, item, lines)
                 data = item.layout or doc._layout(item, lines=lines)
+                item.layout, item.layout_state, item.layout_sha256 = data, data["state"], digest_obj(data)
+                # Limit both history depth and geometry, including very long pasted paragraphs.
+                points = sum(len(line) for g in data["placements"] for line in g["strokes_mm"])
+                self.layout_points -= self.layouts.pop(key, (None, 0))[1]
+                if points <= 300000:
+                    self.layouts[key] = (item, points)
+                    self.layout_points += points
+                while len(self.layouts) > 150 or self.layout_points > 300000:
+                    self.layout_points -= self.layouts.popitem(last=False)[1][1]
                 active = {item.font_key, *(g["font_key"] for g in data["placements"])}
                 result.append(dict(lines=lines, fallbacks=[self.keys.index(k) for k in item.fallback_fonts],
                                    menus=menus, skippedFonts=skipped, multi=any(self.multiple_shapes(k) for k in active),
@@ -516,10 +661,13 @@ class Session:
         doc = self.snapshot(state, single=op != "save")
         if op == "pathPreview":
             # Use the writer's stroke order in page coordinates, even before calibration.
-            strokes = doc._pen_down_paths(p, serpentine=state["options"].get("serpentine", False))
+            doc._ensure_layout(p)
+            items = [{"id": i.id, "layout_state": i.layout_state, "layout": i.layout} for i in doc.fills(p)]
+            snap = {"items": [{"fill_items": items}]}
+            strokes = doc._pen_down_paths(p, snap, serpentine=state["options"].get("serpentine", False))
             return [stroke["points_mm"] for stroke in strokes]
         if op == "save":
-            name = self.save(doc, p)
+            name = self.save(doc, p, state.get("saveAs", False))
             if not name or not state.get("returnFallbacks"):
                 return name
             # Persist the same effective choices in the live editor as in the saved file.

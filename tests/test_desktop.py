@@ -26,6 +26,187 @@ def add_test_fonts(catalog):
 
 
 class DesktopTests(TestCase):
+    def test_current_save_and_save_as(self):
+        self.call("save")
+        initial = self.root / "output.plx"
+        self.session.pick = lambda *args: self.fail("Unexpected picker")
+        self.block["text"] = "一"
+        self.call("save")
+        before = initial.read_bytes()
+        self.assertEqual(json.loads(before)["fills_by_page"]["1"][0]["text"], "一")
+        self.session.pick = lambda *args: None
+        self.assertIsNone(self.session.execute("save", dict(self.state, saveAs=True)))
+        self.assertEqual(self.session.project, initial)
+        other = self.root / "copy.plx"
+        self.session.pick = lambda *args: other
+        self.session.execute("save", dict(self.state, saveAs=True))
+        self.session.pick = lambda *args: self.fail("Unexpected picker")
+        self.block["text"] = "二"
+        self.call("save")
+        self.assertEqual(initial.read_bytes(), before)
+        self.assertEqual(core.Document.load_project(other, None, self.catalog)[0].fills(1)[0].text, "二")
+        other.write_bytes(before)
+        with self.assertRaises(core.PaperInkError):
+            self.call("save")
+        self.assertEqual(other.read_bytes(), before)
+
+    def test_blank_pdf_collision_and_reopen(self):
+        originals = {}
+        for name in ("output.pdf", "output.source.pdf", "output.source-2.pdf"):
+            file = self.root / name
+            originals[file] = name.encode()
+            file.write_bytes(originals[file])
+        self.call("save")
+        project = self.root / "output.plx"
+        pdf = self.root / "output.source-3.pdf"
+        self.assertEqual(json.loads(project.read_bytes())["pdf_filename"], pdf.name)
+        self.assertEqual(pdf.read_bytes(), self.session.doc._source_bytes)
+        originals[pdf] = pdf.read_bytes()
+        self.block["text"] = "一三"
+        self.call("save")
+        self.assertEqual(self.call("open")["pages"][0][0]["text"], "一三")
+        for file, data in originals.items():
+            self.assertEqual(file.read_bytes(), data)
+
+    def test_save_as_protects_existing_files(self):
+        target = self.root / "output.plx"
+        target.write_bytes(b"untouched")
+        with self.assertRaisesRegex(core.PaperInkError, "工程文件已存在"):
+            self.call("save")
+        self.assertIsNone(self.session.project)
+        self.assertFalse(target.with_suffix(".pdf").exists())
+        original = self.root / "first.plx"
+        self.session.pick = lambda *args: original
+        self.call("save")
+        before = original.read_bytes()
+        self.session.pick = lambda *args: target
+        with self.assertRaisesRegex(core.PaperInkError, "工程文件已存在"):
+            self.session.execute("save", dict(self.state, saveAs=True))
+        self.assertEqual(self.session.project, original)
+        self.assertEqual(target.read_bytes(), b"untouched")
+        other = self.root / "other"
+        other.mkdir()
+        (other / "copy.pdf").write_bytes(b"existing")
+        self.session.pick = lambda *args: other / "copy.plx"
+        self.session.execute("save", dict(self.state, saveAs=True))
+        self.assertEqual((other / "copy.pdf").read_bytes(), b"existing")
+        self.assertEqual(original.read_bytes(), before)
+        self.assertEqual(self.call("open")["pages"][0][0]["text"], self.block["text"])
+
+    def test_create_only_rejects_late_collision(self):
+        path = self.root / "output.pdf"
+        write = core._atomic_write
+
+        def race(dest, data, **kwargs):
+            if dest == path:
+                with path.open("xb") as stream:
+                    stream.write(b"claimed")
+            return write(dest, data, **kwargs)
+
+        with patch.object(core, "_atomic_write", race):
+            with self.assertRaisesRegex(core.PaperInkError, "文件名已被占用"):
+                self.call("save")
+        self.assertEqual(path.read_bytes(), b"claimed")
+        self.assertFalse((self.root / "output.plx").exists())
+        self.call("save")
+        self.assertEqual(path.read_bytes(), b"claimed")
+
+    def test_late_project_collision_reports_retained_pdf(self):
+        target = self.root / "output.plx"
+        write = core._atomic_write
+
+        def claim(path, data, **kwargs):
+            if path == target:
+                path.write_bytes(b"claimed")
+            return write(path, data, **kwargs)
+
+        with patch.object(core, "_atomic_write", claim):
+            with self.assertRaisesRegex(core.PaperInkError, "未保存.*output.pdf"):
+                self.call("save")
+        self.assertEqual(target.read_bytes(), b"claimed")
+        self.assertEqual(target.with_suffix(".pdf").read_bytes(), self.session.doc._source_bytes)
+        self.assertIsNone(self.session.project)
+
+    def test_external_change_during_staging(self):
+        self.call("save")
+        path = self.session.project
+        write = core._atomic_write
+
+        def race(dest, data, **kwargs):
+            if dest == path:
+                dest.write_bytes(b"external")
+            return write(dest, data, **kwargs)
+
+        with patch.object(core, "_atomic_write", race):
+            with self.assertRaisesRegex(core.PaperInkError, "外部更改"):
+                self.call("save")
+        self.assertEqual(path.read_bytes(), b"external")
+
+    def test_concurrent_sessions_only_one_wins(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        self.call("save")
+        other = Session(self.catalog, self.session.pick)
+        state = dict(other.open("open"), page=1)
+        state["pages"][0][0]["text"] = "一"
+        self.block["text"] = "二"
+        documents = [(self.session, self.session.snapshot(self.state)), (other, other.snapshot(state))]
+        barrier = Barrier(2, timeout=10)
+        write = core._atomic_write
+
+        def race(path, data, **kwargs):
+            barrier.wait()
+            return write(path, data, **kwargs)
+
+        def save(pair):
+            session, doc = pair
+            try:
+                session.save(doc, 1)
+            except core.PaperInkError:
+                return None
+            return doc.fills(1)[0].text
+
+        with patch.object(core, "_atomic_write", race), ThreadPoolExecutor(2) as pool:
+            winners = list(filter(None, pool.map(save, documents)))
+        self.assertEqual(winners, [self.call("open")["pages"][0][0]["text"]])
+        self.assertFalse(list(self.root.glob("*.lock")))
+
+    def test_serpentine_small_lines_after_fit(self):
+        self.block.update(text="一二\n三十", size=1.4, line=1.9, w=50, h=24)
+        for target in ([105, 148.5], [210, 297]):
+            result = self.session.execute("fitPage", dict(self.state, target=target))
+            self.state.update(sizes=[target], pages=[result["blocks"]], frames={"1": result["frame"]})
+            doc = self.session.snapshot(self.state)
+            strokes = doc.machine_plan(1, serpentine=True)["pen_down_strokes"]
+            self.assertEqual("".join(s["char"] for s in strokes), "一二二十十三三三")
+
+    def test_fit_round_trip_and_cache(self):
+        self.block.update(runs={"0": {"gap": .6, "size": 6}}, paras={"0": {"line": 12}})
+        self.state["pages"][0].append(dict(id=2, kind="line", x=11, y=21, w=18, h=12,
+                                          paths=[[[0, 0], [18, 12]]]))
+        self.layout()
+        with patch.object(core.Document, "_layout", side_effect=AssertionError("unexpected layout")):
+            original = self.call("pathPreview")
+        self.block["text"] = "一二三"
+        self.assertNotEqual(self.call("pathPreview"), original)
+        self.block["text"] = "一二三十"
+        size = self.state["sizes"][0]
+        for target in ([210, 148], size):
+            result = self.session.execute("fitPage", dict(self.state, target=target))
+            self.state.update(sizes=[target], anchors=[None], pages=[result["blocks"]], frames={"1": result["frame"]})
+            if target != size:
+                self.call("save")
+                self.state = dict(self.call("open"), page=1)
+                self.assertEqual(self.state["frames"], {"1": size})
+                self.assertTrue(self.state["initialInk"])
+                self.assertIsNone(self.state["anchors"][0])
+                self.assertAlmostEqual(self.state["pages"][0][0]["runs"]["0"]["size"], 6*148/size[1])
+        for a, b in zip(original, self.call("pathPreview"), strict=True):
+            for (x, y), (u, v) in zip(a, b, strict=True):
+                self.assertAlmostEqual(x, u, delta=.003)
+                self.assertAlmostEqual(y, v, delta=.003)
+
     def test_zero_width_tracking(self):
         self.block.update(text="一二", gap=1.5, w=18)
         original = self.layout()
@@ -36,7 +217,7 @@ class DesktopTests(TestCase):
         self.assertEqual(result["lines"][0]["w"], original["lines"][0]["w"])
         self.assertEqual(result["lines"][0]["z"], 6)
 
-    def test_locked_v120_corrections(self):
+    def legacy_project(self):
         self.block.update(text="一二三十一二三十", locked=True,
                           simulation=dict(correct=True, rate=100, pair=100, strength=50, seed=84))
         doc = self.session.snapshot(self.state)
@@ -47,6 +228,38 @@ class DesktopTests(TestCase):
         expected = doc.preview_paths(1)
         self.assertEqual(core.digest_obj(expected)[:12], "d4f15b7b003f")
         doc.save_project(self.root / "output.plx", self.root / "output.pdf")
+        return item, expected
+
+    def test_agent_locked_v120_corrections(self):
+        from paperink.agent import Workspace
+        from paperink.cli import tool_result
+        item, expected = self.legacy_project()
+        ws = Workspace(self.root, self.root / "library")
+        ws.catalog = self.catalog
+        src = self.root / "output.plx"
+        original = src.read_bytes()
+        result = tool_result(ws, dict(name="save_project", arguments=dict(project=src.name, output="copy.plx")))
+        self.assertFalse(result.get("isError"), result)
+        self.assertEqual(src.read_bytes(), original)
+        self.assertEqual(core.Document.load_project(self.root / "copy.plx", None, self.catalog)[0].preview_paths(1), expected)
+        ws.call("set_blocks_locked", dict(project=src.name, block_ids=[item.id], locked=False, output="free.plx"))
+        ws.call("update_block", dict(project="free.plx", block_id=item.id, correction_strength=80, output="edit.plx"))
+        edited = ws.load(dict(project="edit.plx"))[0].preview_paths(1)
+        self.assertNotEqual(edited, expected)
+        ws.call("set_blocks_locked", dict(project="edit.plx", block_ids=[item.id], locked=True, output="locked.plx"))
+        self.assertEqual(ws.load(dict(project="locked.plx"))[0].preview_paths(1), edited)
+
+        forged = json.loads(original)
+        block = forged["fills_by_page"]["1"][0]
+        block["layout"]["placements"][0]["strokes_mm"][0][0][0] += 1
+        block["layout_sha256"] = core.digest_obj(block["layout"])
+        (self.root / "forged.plx").write_text(json.dumps(forged), encoding="utf8")
+        with self.assertRaisesRegex(core.PaperInkError, "无法验证"):
+            ws.call("save_project", dict(project="forged.plx", output="bad.plx"))
+        self.assertFalse((self.root / "bad.plx").exists())
+
+    def test_locked_v120_corrections(self):
+        item, expected = self.legacy_project()
         from paperink.desktop import ink_data
         for _ in range(2):
             self.state = dict(self.call("open"), page=1)
@@ -54,8 +267,64 @@ class DesktopTests(TestCase):
             self.assertEqual(self.layout()["path"], ink_data(item.layout)["path"])
             self.assertEqual(self.session.snapshot(self.state).preview_paths(1), expected)
             self.call("save")
-        self.block["locked"] = False
+        original = self.state["sizes"][0]
+        for size in ([148, 210], [297, 420], [215.9, 279.4], [297, 210], original):
+            self.fit_sheet(size)
+            before = self.session.snapshot(self.state).preview_paths(1)
+            self.assertEqual(len(before), 36)
+            self.call("save")
+            self.state = dict(self.call("open"), page=1)
+            self.assertEqual(self.session.snapshot(self.state).preview_paths(1), before)
+        self.assertEqual(before, expected)
+        self.state["pages"][0][0]["locked"] = False
         self.assertNotEqual(self.session.snapshot(self.state).preview_paths(1), expected)
+
+    def fit_sheet(self, size):
+        result = self.session.execute("fitPage", dict(self.state, target=size))
+        self.state.update(pages=[result["blocks"]], frames={"1": result["frame"]},
+                          sizes=[size], anchors=[None])
+
+    def test_fitted_run_metrics(self):
+        self.block.update(text="一二", size=12, line=20, runs={"0": {"size": 12, "gap": 7}},
+                          paras={"0": {"line": 22}})
+        for size in ([420, 594], [105, 148], [90, 120], [210, 297]):
+            self.fit_sheet(size)
+            b = self.state["pages"][0][0]
+            self.assertAlmostEqual(b["size"], b["runs"]["0"]["size"])
+            self.assertAlmostEqual(b["size"]/12, b["paras"]["0"]["line"]/22)
+            self.assertAlmostEqual(b["size"]/12, b["runs"]["0"]["gap"]/7)
+
+    def test_dense_fit_rejected_before_apply(self):
+        self.state["pages"] = [[dict(kind="pen", id=1, x=20, y=20, w=1, h=1,
+                                     paths=[[[0, 0], [.001, 0], [.002, 0], [1, 1]]])]]
+        before = json.dumps(self.state)
+        with self.assertRaisesRegex(core.PaperInkError, "0.001 mm"):
+            self.fit_sheet([105, 148.5])
+        self.assertEqual(before, json.dumps(self.state))
+
+    def test_letter_background_tracks_ink(self):
+        from paperink.preview import composite_pdf_files
+        mm = 72 / 25.4
+        source = self.root / "form.pdf"
+        with pymupdf.open() as pdf:
+            page = pdf.new_page(width=210*mm, height=297*mm)
+            for x in (30, 180):
+                page.draw_line((x*mm, 30*mm), (x*mm, 40*mm), color=(1, 0, 0))
+            pdf.save(source)
+        self.session.pick = lambda *args: source
+        self.state = dict(self.session.open("import"), page=1)
+        self.state["pages"] = [[dict(id=i, kind="line", x=x, y=30, w=0, h=10,
+                                     paths=[[[0, 0], [0, 10]]]) for i, x in enumerate((30, 180), 1)]]
+        self.fit_sheet([215.9, 279.4])
+        doc = self.session.snapshot(self.state)
+        output = composite_pdf_files(doc, [1], merge=True)["PenLocus.pdf"]
+        with pymupdf.open(stream=output, filetype="pdf") as pdf:
+            marks = pdf[0].get_drawings()
+            printed = sorted(m["rect"].x0/mm for m in marks if m["color"] == (1, 0, 0))
+            self.assertEqual(len(printed), 2)
+            for x, stroke in zip(printed, doc.preview_paths(1), strict=True):
+                self.assertAlmostEqual(x, stroke["points_mm"][0][0], delta=.002)
+            self.assertAlmostEqual(printed[1]-printed[0], 150*279.4/297, delta=.002)
 
     def test_fullwidth_indents_and_missing_positions(self):
         self.block["text"] = "一\n\u3000\u3000二\u00a0三\u200b十"

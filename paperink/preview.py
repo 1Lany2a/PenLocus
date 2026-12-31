@@ -14,7 +14,7 @@ from pathlib import Path
 import pymupdf
 from PIL import Image, ImageChops
 
-from .core import Document, PaperInkError
+from .core import Document, PaperInkError, background_box_mm
 
 
 MM = 72 / 25.4
@@ -106,7 +106,8 @@ def _composite(doc, source, numbers):
                 rotation = original.rotation
                 if rotation:
                     original.set_rotation(0)
-                page.show_pdf_page(page.rect, source, number - 1, rotate=-rotation, keep_proportion=False)
+                box = pymupdf.Rect(*(v * MM for v in background_box_mm(doc, number)))
+                page.show_pdf_page(box, source, number - 1, rotate=-rotation, keep_proportion=False)
             data = ink_pdf_bytes(doc, number, allow_empty=True)
             with pymupdf.open(stream=data, filetype="pdf") as ink:
                 if ink[0].get_contents():
