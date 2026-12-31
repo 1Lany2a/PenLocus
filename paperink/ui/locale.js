@@ -23,6 +23,7 @@ const localeUI=(()=>{
   "笔迹等比居中，锁定区也会缩放。":"Ink is scaled and centered, including locked blocks.",
   "工程文件已存在，请另选名称":"Project already exists. Choose another name.",
   "文件名已被占用，请重新保存":"Another file took this name. Please save again.",
+  "工程正在保存或目录不可写，请稍后重试":"Project is busy or the folder is read-only. Try again later.",
   "工程文件已在外部更改，请另存为":"File changed outside PenLocus. Use Save as.",
   "缩放后笔迹超出范围，请调整纸张大小":"Ink would overflow. Choose another size.",
   "缩放将改变文字布局，已保留原尺寸":"Text would reflow. Original size retained.",
@@ -585,6 +586,7 @@ const localeUI=(()=>{
   "选择书写完成后是否抬笔返回起点。": "Raise the pen and return to the starting position after writing."
 };
  const patterns=[
+  [/^工程未保存，未删除新建的底稿副本：(.+)$/, 'Project not saved. The new PDF copy was left in place: $1'],
   [/^第 (\d+) 页表单缺少可靠外观，请先将底稿另存为静态 PDF$/,'Unreliable form appearance on page $1. Save as a static PDF first.'],
   [/^第 (\d+) 页表单或批注外观发生变化，请先将底稿另存为静态 PDF$/,'Fields or annotations changed appearance on page $1. Save the background as a static PDF first.'],
   [/^文本 (\d+) · 绘迹 (\d+)$/,'Text $1 · Drawings $2'],

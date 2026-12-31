@@ -111,6 +111,76 @@ class DesktopTests(TestCase):
         self.call("save")
         self.assertEqual(path.read_bytes(), b"claimed")
 
+    def test_late_project_collision_reports_retained_pdf(self):
+        target = self.root / "output.plx"
+        write = core._atomic_write
+
+        def claim(path, data, **kwargs):
+            if path == target:
+                path.write_bytes(b"claimed")
+            return write(path, data, **kwargs)
+
+        with patch.object(core, "_atomic_write", claim):
+            with self.assertRaisesRegex(core.PaperInkError, "未保存.*output.pdf"):
+                self.call("save")
+        self.assertEqual(target.read_bytes(), b"claimed")
+        self.assertEqual(target.with_suffix(".pdf").read_bytes(), self.session.doc._source_bytes)
+        self.assertIsNone(self.session.project)
+
+    def test_external_change_during_staging(self):
+        self.call("save")
+        path = self.session.project
+        write = core._atomic_write
+
+        def race(dest, data, **kwargs):
+            if dest == path:
+                dest.write_bytes(b"external")
+            return write(dest, data, **kwargs)
+
+        with patch.object(core, "_atomic_write", race):
+            with self.assertRaisesRegex(core.PaperInkError, "外部更改"):
+                self.call("save")
+        self.assertEqual(path.read_bytes(), b"external")
+
+    def test_concurrent_sessions_only_one_wins(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        self.call("save")
+        other = Session(self.catalog, self.session.pick)
+        state = dict(other.open("open"), page=1)
+        state["pages"][0][0]["text"] = "一"
+        self.block["text"] = "二"
+        documents = [(self.session, self.session.snapshot(self.state)), (other, other.snapshot(state))]
+        barrier = Barrier(2, timeout=10)
+        write = core._atomic_write
+
+        def race(path, data, **kwargs):
+            barrier.wait()
+            return write(path, data, **kwargs)
+
+        def save(pair):
+            session, doc = pair
+            try:
+                session.save(doc, 1)
+            except core.PaperInkError:
+                return None
+            return doc.fills(1)[0].text
+
+        with patch.object(core, "_atomic_write", race), ThreadPoolExecutor(2) as pool:
+            winners = list(filter(None, pool.map(save, documents)))
+        self.assertEqual(winners, [self.call("open")["pages"][0][0]["text"]])
+        self.assertFalse(list(self.root.glob("*.lock")))
+
+    def test_serpentine_small_lines_after_fit(self):
+        self.block.update(text="一二\n三十", size=1.4, line=1.9, w=50, h=24)
+        for target in ([105, 148.5], [210, 297]):
+            result = self.session.execute("fitPage", dict(self.state, target=target))
+            self.state.update(sizes=[target], pages=[result["blocks"]], frames={"1": result["frame"]})
+            doc = self.session.snapshot(self.state)
+            strokes = doc.machine_plan(1, serpentine=True)["pen_down_strokes"]
+            self.assertEqual("".join(s["char"] for s in strokes), "一二二十十三三三")
+
     def test_fit_round_trip_and_cache(self):
         self.block.update(runs={"0": {"gap": .6, "size": 6}}, paras={"0": {"line": 12}})
         self.state["pages"][0].append(dict(id=2, kind="line", x=11, y=21, w=18, h=12,

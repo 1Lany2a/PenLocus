@@ -20,6 +20,7 @@ import re
 import tempfile
 from collections import OrderedDict
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -111,7 +112,29 @@ def _finite(value: Any, name: str) -> float:
     return result
 
 
-def _atomic_write(path: Path, data: bytes, *, create_only=False) -> None:
+@contextmanager
+def _project_lock(path):
+    # OS releases the lock on process exit. Never unlink another writer's lock.
+    try:
+        if os.name == "nt":
+            fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_EXCL | os.O_TEMPORARY | os.O_RDWR)
+        else:
+            import fcntl
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError:
+                os.close(fd)
+                raise
+    except (FileExistsError, PermissionError) as exc:
+        raise PaperInkError("工程正在保存或目录不可写，请稍后重试") from exc
+    try:
+        yield
+    finally:
+        os.close(fd)
+
+
+def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None) -> None:
     path = path.absolute() if create_only else path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
@@ -121,7 +144,13 @@ def _atomic_write(path: Path, data: bytes, *, create_only=False) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        if not create_only:
+        if expected_digest is not None:
+            # Serialize cooperating writers and check *after* staging the new bytes.
+            with _project_lock(path):
+                if not path.is_file() or digest_bytes(path.read_bytes()) != expected_digest:
+                    raise PaperInkError("工程文件已在外部更改，请另存为")
+                os.replace(temp, path)
+        elif not create_only:
             os.replace(temp, path)
         elif os.name == "nt":
             # Windows rename fails if another writer has claimed the destination.
@@ -673,6 +702,16 @@ class FillItem:
         return obj
 
 
+def background_box_mm(doc, page_number):
+    width, height = doc.page_sizes_mm[page_number - 1]
+    frame = getattr(doc, "fit_frames", {}).get(str(page_number))
+    if not frame:
+        return 0, 0, width, height
+    scale = min(width / frame[0], height / frame[1])
+    dx, dy = (width - frame[0] * scale) / 2, (height - frame[1] * scale) / 2
+    return dx, dy, width - dx, height - dy
+
+
 class Document:
     """Read-only PDF pages plus editable fill blocks kept outside the PDF."""
 
@@ -757,24 +796,39 @@ class Document:
     def open_pdf(cls, pdf_path, catalog):
         return cls(Path(pdf_path), catalog)
 
-    def render(self, page_number: int, dpi: int = 110) -> bytes:
+    def render(self, page_number: int, dpi: int = 110, *, raw=False) -> bytes:
         if page_number is not None:
             self._check_page(page_number)
         if not isinstance(dpi, int) or not 36 <= dpi <= 300:
             raise PaperInkError("渲染 DPI 必须在 36–300 之间")
         width, height = self.page_sizes_mm[page_number - 1]
-        key = (page_number, dpi, self.pdf_sha256, width, height)
+        box = None if raw else background_box_mm(self, page_number)
+        key = (page_number, dpi, self.pdf_sha256, width, height, box)
         if key not in self._render_cache:
             pdf = fitz.open(stream=self._source_bytes, filetype="pdf")
             try:
                 page = pdf.load_page(page_number - 1)
-                if [width, height] == self.pdf_page_sizes_mm[page_number - 1]:
+                fitted = box and box != (0, 0, width, height)
+                if fitted:
+                    scale = min(dpi / 25.4, 6000 / max(width, height))
+                    pw, ph = math.ceil(width * scale), math.ceil(height * scale)
+                    sx, sy = pw / width, ph / height
+                    left, top, right, bottom = box
+                    # Page.rect already reflects CropBox and clockwise rotation.
+                    matrix = fitz.Matrix((right - left) * sx / page.rect.width, 0, 0,
+                                         (bottom - top) * sy / page.rect.height, left * sx, top * sy)
+                elif [width, height] == self.pdf_page_sizes_mm[page_number - 1]:
                     scale = min(dpi / 72.0, 6000 / max(page.rect.width, page.rect.height))
                     matrix = fitz.Matrix(scale, scale)
                 else:
                     scale = min(dpi / 25.4, 6000 / max(width, height))
                     matrix = fitz.Matrix(width * scale / page.rect.width, height * scale / page.rect.height)
                 pix = page.get_pixmap(matrix=matrix, alpha=False, colorspace=fitz.csRGB)
+                if fitted:
+                    sheet = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, pw, ph), False)
+                    sheet.clear_with(255)
+                    sheet.copy(pix, sheet.irect)
+                    pix = sheet
                 data = pix.tobytes("png")
                 if len(self._render_cache) >= 12:
                     old = self._render_cache.pop(next(iter(self._render_cache)))
@@ -1245,9 +1299,14 @@ class Document:
                 groups.append((glyph.get("row_top_mm", y), x, item["id"], group))
         # Allow for a small vertical offset between independently drawn boxes.
         rows = []
+        line_tops = {}
         for entry in sorted(groups, key=lambda g: g[0]):
-            if not rows or entry[0] - rows[-1][0][0] > 1:
+            top, _, block, _ = entry
+            # A tolerance may align adjacent boxes, never two lines of one box.
+            if not rows or top - rows[-1][0][0] > 1 or line_tops.get(block, top) != top:
                 rows.append([])
+                line_tops.clear()
+            line_tops[block] = top
             rows[-1].append(entry)
         for index, row in enumerate(rows):
             for _, _, fill_id, group in sorted(row, key=lambda g: g[1], reverse=bool(index % 2)):
@@ -1452,7 +1511,7 @@ class Document:
         return {"expected_pdf_sha256": project.get("pdf_sha256"), "actual_pdf_sha256": actual, "matches": project.get("pdf_sha256") == actual, "project_page_count": project.get("page_count"), "actual_page_count": self.page_count}
 
     def save_project(self, project_path: Path | str, pdf_path: Path | str | None = None,
-                     current_page: int = 1, *, create_only=False) -> None:
+                     current_page: int = 1, *, create_only=False, expected_digest=None) -> str:
         target = Path(project_path).absolute() if create_only else Path(project_path).resolve()
         if target.suffix.lower() not in (".plx", ".paperink"):
             raise PaperInkError("工程文件必须使用 .plx 后缀")
@@ -1466,6 +1525,7 @@ class Document:
                 if digest_bytes(relative.read_bytes()) != self.pdf_sha256:
                     raise PaperInkError("工程目录已有同名但内容不同的 PDF，未覆盖；请另选工程名。")
                 pdf_path = relative
+        created_pdf = None
         data = self.to_project(current_page)
         data["pdf_filename"] = self.pdf_path.name
         if pdf_path is not None:
@@ -1478,10 +1538,19 @@ class Document:
                 if digest_bytes(source.read_bytes()) != self.pdf_sha256:
                     raise PaperInkError("目标 PDF 已存在且内容不同，未覆盖")
             else:
-                _atomic_write(source, self._source_bytes, create_only=True)
+                created_pdf = source
             data["pdf_filename"] = source.name
         encoded = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-        _atomic_write(target, encoded, create_only=create_only)
+        if created_pdf:
+            _atomic_write(created_pdf, self._source_bytes, create_only=True)
+        try:
+            _atomic_write(target, encoded, create_only=create_only, expected_digest=expected_digest)
+        except (OSError, PaperInkError) as exc:
+            if created_pdf:
+                # A second writer could already reference or have replaced the PDF.
+                raise PaperInkError(f"工程未保存，未删除新建的底稿副本：{created_pdf.name}") from exc
+            raise
+        return digest_bytes(encoded)
 
     @classmethod
     def load_project(cls, project_path: Path | str, pdf_path: Path | str | None, catalog: GlyphCatalog) -> tuple["Document", int]:
@@ -1489,7 +1558,8 @@ class Document:
         if project_path.suffix.lower() not in (".plx", ".paperink") or not project_path.is_file():
             raise PaperInkError("请选择有效的 .plx 工程文件")
         try:
-            project = json.loads(project_path.read_text(encoding="utf-8"))
+            project_bytes = project_path.read_bytes()
+            project = json.loads(project_bytes.decode("utf-8"))
         except (ValueError, UnicodeError) as exc:
             raise PaperInkError("工程文件损坏：%s" % exc) from exc
         if project.get("schema") not in SUPPORTED_SCHEMAS:
@@ -1594,4 +1664,5 @@ class Document:
         current = project.get("current_page", 1)
         doc._check_page(current)
         doc._ensure_layout()
+        doc.project_digest = digest_bytes(project_bytes)
         return doc, current

@@ -219,6 +219,7 @@ def change_size(doc, page, size):
         raise PaperInkError("新纸张放不下本页的绘迹")
     if doc.page_sizes_mm[page-1] != size:
         doc.page_sizes_mm[page-1] = size
+        getattr(doc, "fit_frames", {}).pop(str(page), None)
         doc.calibrations.pop(page, None)
         doc.suggested_origins.pop(page, None)
 

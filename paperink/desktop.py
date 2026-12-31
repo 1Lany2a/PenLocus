@@ -255,7 +255,7 @@ class Session:
             else:
                 origins.append(dict(zip(("x", "y"), cal.origin_page_mm)) if cal and cal.is_valid else None)
         self.project = path if action == "open" and path.suffix.lower() == ".plx" else None
-        self.project_digest = digest_bytes(path.read_bytes()) if self.project else None
+        self.project_digest = doc.project_digest if self.project else None
         self.layouts = OrderedDict()
         self.layout_points = 0
         self.doc, self.keys, self.fonts = doc, keys, fonts
@@ -426,14 +426,15 @@ class Session:
                 pdf = dest.with_suffix(suffix)
                 index += 1
         try:
-            doc.save_project(dest, pdf, current_page=p, create_only=new_file)
+            saved_digest = doc.save_project(dest, pdf, current_page=p, create_only=new_file,
+                                            expected_digest=None if new_file else self.project_digest)
         except FileExistsError as exc:
             raise PaperInkError("文件名已被占用，请重新保存") from exc
         if pdf:
             self.blank = False
             self.doc.pdf_path = pdf
         self.project = dest
-        self.project_digest = digest_bytes(dest.read_bytes())
+        self.project_digest = saved_digest
         return dest.name
 
     def export_pages(self, op, state):
@@ -625,7 +626,7 @@ class Session:
             self.fonts[key] = face["name"]
             return list(self.fonts.values())
         if op == "render":
-            raw = self.doc.render(p, 36 if state["small"] else 155)
+            raw = self.doc.render(p, 36 if state["small"] else 155, raw=True)
             return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
         if op == "layout":
             doc = copy.copy(self.doc)
