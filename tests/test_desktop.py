@@ -50,6 +50,67 @@ class DesktopTests(TestCase):
             self.call("save")
         self.assertEqual(other.read_bytes(), before)
 
+    def test_blank_pdf_collision_and_reopen(self):
+        originals = {}
+        for name in ("output.pdf", "output.source.pdf", "output.source-2.pdf"):
+            file = self.root / name
+            originals[file] = name.encode()
+            file.write_bytes(originals[file])
+        self.call("save")
+        project = self.root / "output.plx"
+        pdf = self.root / "output.source-3.pdf"
+        self.assertEqual(json.loads(project.read_bytes())["pdf_filename"], pdf.name)
+        self.assertEqual(pdf.read_bytes(), self.session.doc._source_bytes)
+        originals[pdf] = pdf.read_bytes()
+        self.block["text"] = "一三"
+        self.call("save")
+        self.assertEqual(self.call("open")["pages"][0][0]["text"], "一三")
+        for file, data in originals.items():
+            self.assertEqual(file.read_bytes(), data)
+
+    def test_save_as_protects_existing_files(self):
+        target = self.root / "output.plx"
+        target.write_bytes(b"untouched")
+        with self.assertRaisesRegex(core.PaperInkError, "工程文件已存在"):
+            self.call("save")
+        self.assertIsNone(self.session.project)
+        self.assertFalse(target.with_suffix(".pdf").exists())
+        original = self.root / "first.plx"
+        self.session.pick = lambda *args: original
+        self.call("save")
+        before = original.read_bytes()
+        self.session.pick = lambda *args: target
+        with self.assertRaisesRegex(core.PaperInkError, "工程文件已存在"):
+            self.session.execute("save", dict(self.state, saveAs=True))
+        self.assertEqual(self.session.project, original)
+        self.assertEqual(target.read_bytes(), b"untouched")
+        other = self.root / "other"
+        other.mkdir()
+        (other / "copy.pdf").write_bytes(b"existing")
+        self.session.pick = lambda *args: other / "copy.plx"
+        self.session.execute("save", dict(self.state, saveAs=True))
+        self.assertEqual((other / "copy.pdf").read_bytes(), b"existing")
+        self.assertEqual(original.read_bytes(), before)
+        self.assertEqual(self.call("open")["pages"][0][0]["text"], self.block["text"])
+
+    def test_create_only_rejects_late_collision(self):
+        path = self.root / "output.pdf"
+        write = core._atomic_write
+
+        def race(dest, data, **kwargs):
+            if dest == path:
+                with path.open("xb") as stream:
+                    stream.write(b"claimed")
+            return write(dest, data, **kwargs)
+
+        with patch.object(core, "_atomic_write", race):
+            with self.assertRaisesRegex(core.PaperInkError, "文件名已被占用"):
+                self.call("save")
+        self.assertEqual(path.read_bytes(), b"claimed")
+        self.assertFalse((self.root / "output.plx").exists())
+        self.call("save")
+        self.assertEqual(path.read_bytes(), b"claimed")
+
     def test_fit_round_trip_and_cache(self):
         self.block.update(runs={"0": {"gap": .6, "size": 6}}, paras={"0": {"line": 12}})
         self.state["pages"][0].append(dict(id=2, kind="line", x=11, y=21, w=18, h=12,

@@ -501,11 +501,15 @@ def exercise(folder):
             wait_for("!!currentInk(selectedItem())?.path && currentInk(selectedItem()).path!==oldDraft")
             js("window.editedDraft=currentInk(selectedItem()).path;toggleLock();true")
             wait_for("selectedItem().locked && currentInk(selectedItem())?.path===editedDraft")
+            existing = folder / "relocked.pdf"
+            existing.write_bytes(b"existing PDF")
             session.pick = lambda ext, name=None: folder / ("relocked." + ext)
             js("ctrlSave();true")
             wait_for("!busy && saved===serialize()")
             js("openDocument('open');true")
             wait_for("!busy && pages[0][0]?.locked && currentInk(pages[0][0])?.path===editedDraft")
+            assert existing.read_bytes() == b"existing PDF"
+            assert (folder / "relocked.source.pdf").is_file()
         except Exception as exc:
             errors.append(exc)
         finally:

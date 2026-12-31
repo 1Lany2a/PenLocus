@@ -17,6 +17,7 @@ import json
 import math
 import os
 import re
+import tempfile
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -110,19 +111,25 @@ def _finite(value: Any, name: str) -> float:
     return result
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    path = path.resolve()
+def _atomic_write(path: Path, data: bytes, *, create_only=False) -> None:
+    path = path.absolute() if create_only else path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(".%s.%s.tmp" % (path.name, os.getpid()))
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(handle.name)
     try:
-        with temp.open("xb") as handle:
+        with handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temp, path)
+        if not create_only:
+            os.replace(temp, path)
+        elif os.name == "nt":
+            # Windows rename fails if another writer has claimed the destination.
+            os.rename(temp, path)
+        else:
+            os.link(temp, path)
     finally:
-        if temp.exists():
-            temp.unlink()
+        temp.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -1444,8 +1451,9 @@ class Document:
         actual = digest_bytes(self.pdf_path.read_bytes())
         return {"expected_pdf_sha256": project.get("pdf_sha256"), "actual_pdf_sha256": actual, "matches": project.get("pdf_sha256") == actual, "project_page_count": project.get("page_count"), "actual_page_count": self.page_count}
 
-    def save_project(self, project_path: Path | str, pdf_path: Path | str | None = None, current_page: int = 1) -> None:
-        target = Path(project_path).resolve()
+    def save_project(self, project_path: Path | str, pdf_path: Path | str | None = None,
+                     current_page: int = 1, *, create_only=False) -> None:
+        target = Path(project_path).absolute() if create_only else Path(project_path).resolve()
         if target.suffix.lower() not in (".plx", ".paperink"):
             raise PaperInkError("工程文件必须使用 .plx 后缀")
         if target == self.pdf_path:
@@ -1461,17 +1469,19 @@ class Document:
         data = self.to_project(current_page)
         data["pdf_filename"] = self.pdf_path.name
         if pdf_path is not None:
-            source = Path(pdf_path).resolve()
-            if source == self.pdf_path or (source.exists() and source.samefile(self.pdf_path)):
+            source = Path(pdf_path).absolute()
+            if source.is_symlink():
+                raise FileExistsError(source)
+            if source == self.pdf_path or (source.exists() and self.pdf_path.exists() and source.samefile(self.pdf_path)):
                 raise PaperInkError("新副本必须和只读底稿分开")
             if source.exists():
                 if digest_bytes(source.read_bytes()) != self.pdf_sha256:
                     raise PaperInkError("目标 PDF 已存在且内容不同，未覆盖")
             else:
-                _atomic_write(source, self._source_bytes)
+                _atomic_write(source, self._source_bytes, create_only=True)
             data["pdf_filename"] = source.name
         encoded = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-        _atomic_write(target, encoded)
+        _atomic_write(target, encoded, create_only=create_only)
 
     @classmethod
     def load_project(cls, project_path: Path | str, pdf_path: Path | str | None, catalog: GlyphCatalog) -> tuple["Document", int]:

@@ -21,6 +21,8 @@ const localeUI=(()=>{
   "清空所有页的文本与绘迹，包括锁定项。保留底稿和原点，可撤销。":"Remove all text and drawings, including locked items. Keep backgrounds and origins. Undo is available.",
   "替换当前工程，未保存的更改将丢失。":"Replace this project and discard unsaved edits.",
   "笔迹等比居中，锁定区也会缩放。":"Ink is scaled and centered, including locked blocks.",
+  "工程文件已存在，请另选名称":"Project already exists. Choose another name.",
+  "文件名已被占用，请重新保存":"Another file took this name. Please save again.",
   "工程文件已在外部更改，请另存为":"File changed outside PenLocus. Use Save as.",
   "缩放后笔迹超出范围，请调整纸张大小":"Ink would overflow. Choose another size.",
   "缩放将改变文字布局，已保留原尺寸":"Text would reflow. Original size retained.",

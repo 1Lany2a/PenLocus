@@ -410,16 +410,25 @@ class Session:
         dest = self.pick("plx", "PenLocus.plx") if save_as or not current else current
         if not dest:
             return None
-        if current and dest.resolve() == current.resolve():
+        new_file = save_as or not current
+        if new_file and os.path.lexists(dest):
+            raise PaperInkError("工程文件已存在，请另选名称")
+        if not new_file:
             if not current.is_file() or digest_bytes(current.read_bytes()) != self.project_digest:
                 raise PaperInkError("工程文件已在外部更改，请另存为")
         pdf = None
         if (self.blank or doc.pdf_path.parent != dest.parent or not doc.pdf_path.is_file()
                 or digest_bytes(doc.pdf_path.read_bytes()) != doc.pdf_sha256):
             pdf = dest.with_suffix(".pdf")
-            if pdf == doc.pdf_path:
-                pdf = dest.with_suffix(".source.pdf")
-        doc.save_project(dest, pdf, current_page=p)
+            index = 1
+            while pdf == doc.pdf_path or os.path.lexists(pdf):
+                suffix = ".source.pdf" if index == 1 else f".source-{index}.pdf"
+                pdf = dest.with_suffix(suffix)
+                index += 1
+        try:
+            doc.save_project(dest, pdf, current_page=p, create_only=new_file)
+        except FileExistsError as exc:
+            raise PaperInkError("文件名已被占用，请重新保存") from exc
         if pdf:
             self.blank = False
             self.doc.pdf_path = pdf
