@@ -81,7 +81,7 @@ function make(text,x,y,w,h,size=textDefaults.size){
 let pages=[[]],page=0,selected=null,mode='edit',tool='pick',zoom=0,inkOnly=false;
 let anchors=[null],anchor=null,returnMode='edit',undo=[],redo=[],saved=JSON.stringify({pages,anchors}),lastKey='',lastTime=0,copy=null,drag=null,space=false;
 const selectedItem=()=>pages[page].find(b=>b.id===selected);
-function snapshot(){return {drawing,frames:{...frames},sizes:structuredClone(sizes),pages:pages.map(list=>list.map(b=>b.kind?{...b}:structuredClone(b))),anchors:structuredClone(anchors),page,selected,pivot,more:[...more]}}
+function snapshot(){return {drawing,frames:{...frames},paperBoxes:{...paperBoxes},sizes:structuredClone(sizes),pages:pages.map(list=>list.map(b=>b.kind?{...b}:structuredClone(b))),anchors:structuredClone(anchors),page,selected,pivot,more:[...more]}}
 // A new box is provisional until the first non-whitespace input.
 let pendingBox=null;
 function committedPages(){
@@ -111,7 +111,7 @@ function travel(back){
  if(pendingBox){select(null);return}
  if(mode!=='edit')return;
  const from=back?undo:redo,to=back?redo:undo;if(!from.length)return;
- to.push(snapshot());let state=from.pop();pages=state.pages;frames=state.frames;anchors=state.anchors;drawing=state.drawing;setCardMode(false);
+ to.push(snapshot());let state=from.pop();pages=state.pages;frames=state.frames;paperBoxes=state.paperBoxes;anchors=state.anchors;drawing=state.drawing;setCardMode(false);
  if(JSON.stringify(sizes)!==JSON.stringify(state.sizes)){sizes=state.sizes;resetPageView()}
  page=state.page;selected=state.selected;more=state.more;pivot=state.pivot;lastKey='';tool='pick';render()
 }
@@ -1886,12 +1886,12 @@ function paperDialog(create=false,onDefault=null,initial=settings.paper){
   d.close();
   if(onDefault){onDefault(size);return}
   if(create){openDocument('blank',{size});return}
-  if(!settings.fitInk){
-   record();delete frames[page+1];sizes[page]=size;anchors[page]=null;resetPageView();render();return
-  }
   perform(async()=>{
-   const result=await requestNative('fitPage',{...payload(),target:size});
-   record();frames[page+1]=result.frame;pages[page]=result.blocks;
+   const result=await requestNative('fitPage',{...payload(),target:size,fit:settings.fitInk});
+   record();
+   if(result.frame){frames[page+1]=result.frame;paperBoxes[page+1]=result.box}
+   else{delete frames[page+1];delete paperBoxes[page+1]}
+   pages[page]=result.blocks;
    sizes[page]=size;anchors[page]=null;resetPageView();render()
   })
  }
@@ -1951,9 +1951,7 @@ document.head.append(modeStyle);
 const pw=(p=page)=>sizes[p][0],ph=(p=page)=>sizes[p][1];
 const cue=el('span','',icon('right'),'原点');cue.id='originCue';cue.hidden=true;view.append(cue);
 function paperBox(i){
- const w=pw(i),h=ph(i),[fw,fh]=frames[i+1]||[w,h];
- const scale=Math.min(w/fw,h/fh);
- return [(w-fw*scale)/2,(h-fh*scale)/2,fw*scale,fh*scale]
+ return paperBoxes[i+1]||[0,0,pw(i),ph(i)]
 }
 function backdrop(i,full){
  if(!source||source.blank)return '';

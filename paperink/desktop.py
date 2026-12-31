@@ -15,13 +15,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .core import (Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
-                   FONTS_DEFAULT, _finite, digest_bytes, digest_obj, preferred_font_asset)
+                   _finite, digest_bytes, digest_obj, preferred_font_asset)
 from .drawing import checked_drawings, read_strokes, transform_drawings
 from .core import _atomic_write
-from .font_library import EXTENSIONS, FontLibrary, sample
-from .machine import build_grbl_job, write_grbl_job
+from .font_library import (EXTENSIONS, FontLibrary, font_directory,
+                           plan_fallbacks, project_catalog, sample)
+from .machine import review_grbl_job, write_grbl_job
+from .paper import paper_box, resize_page
+from .project_rules import positive_id, prepare_project, validate_loaded_item, validate_region
 from .preview import export_ink_pdf, composite_pdf_files, ink_pdf_bytes
-from .replay import compare_grbl_job, replay_grbl
 
 
 TITLE = "域笔PenLocus"
@@ -93,12 +95,6 @@ def translate(mapping, key, convert):
             for pos, style in mapping.items()}
 
 
-def positive_id(value):
-    if type(value) is not int or not 1 <= value < 2**53:
-        raise PaperInkError("书写区编号无效")
-    return value
-
-
 def ink_data(layout):
     strokes, dots = [], []
     for glyph in layout["placements"]:
@@ -111,76 +107,8 @@ def ink_data(layout):
             "overflow": layout["overflow"]}
 
 
-def project_catalog(catalog, recorded, library=None):
-    """Resolve only known bundled assets, never a font path from the project."""
-    from .open_strokes import OPEN_DATA, SHA256
-    if recorded == catalog.source_sha256 or recorded in catalog.compatible_project_sha256s:
-        return catalog
-    path = FONTS_DEFAULT
-    if recorded == SHA256:
-        path = catalog.source_path.with_name(OPEN_DATA)
-        if not path.is_file():
-            raise PaperInkError("工程需要文鼎楷体中线，请安装配套的 graphics.txt")
-    if path.resolve() == catalog.source_path:
-        return catalog
-    fallback = GlyphCatalog(path)
-    if recorded != fallback.source_sha256:
-        return catalog  # Document.load_project reports the mismatch.
-    if library:
-        fallback.fonts.update(library.imported)
-    return fallback
-
-
-def plan_fallbacks(catalog, item, priority, auto, limit, *, with_menus=False):
-    """Use the same font order and coverage rules for desktop, CLI and MCP."""
-    keys = list(catalog.fonts)
-    item.fallback_fonts = []
-    missing = set()
-    for key, chars in item.font_requests().items():
-        missing.update(chars - catalog.matching_chars(key, chars))
-    menus, skipped = [], []
-    if not missing:
-        return menus, skipped
-
-    # Project choices are part of the layout. The preference only limits new matches.
-    coverage = {}
-    remaining = missing.copy()
-    for key in priority:
-        if not remaining:
-            break
-        coverage[key] = catalog.matching_chars(key, missing)
-        if remaining.intersection(coverage[key]):
-            item.fallback_fonts.append(key)
-            remaining.difference_update(coverage[key])
-    if not with_menus and (not remaining or not auto or len(item.fallback_fonts) >= limit):
-        return menus, skipped
-
-    # Only optional candidates may fail. Primary, run and requested faces above are strict.
-    for i, key in enumerate(keys):
-        if key in coverage:
-            continue
-        try:
-            coverage[key] = catalog.matching_chars(key, missing)
-        except PaperInkError:
-            if key not in catalog._members:
-                raise
-            skipped.append(i)
-    slot = 0
-    while missing and (slot < len(item.fallback_fonts) or slot < limit):
-        available = [i for i, key in enumerate(keys)
-                     if key in coverage and not coverage[key].isdisjoint(missing)]
-        if not available:
-            break
-        if with_menus:
-            menus.append(available)
-        if slot == len(item.fallback_fonts):
-            if not auto:
-                break
-            best = max(available, key=lambda i: len(coverage[keys[i]] & missing))
-            item.fallback_fonts.append(keys[best])
-        missing.difference_update(coverage[item.fallback_fonts[slot]])
-        slot += 1
-    return menus, skipped
+def review_signature(state, jobs, *, batch):
+    return batch, digest_obj(state), tuple((job["page_number"], job["sha256"]) for job in jobs)
 
 
 class Session:
@@ -201,14 +129,8 @@ class Session:
         return self.keys[index]
 
     def block(self, item, keys):
-        if item.write_state not in ("unplanned", "need_review"):
-            raise PaperInkError("工程含已书写或结果未确认的区域，请在旧版中核对")
-        if item.font_key not in keys or any("font" in run and run["font"] not in keys for run in item.runs.values()):
-            raise PaperInkError("工程缺少原字体，请先导入对应的字体文件")
+        number = validate_loaded_item(item, keys)
         strengths = [getattr(item, k) for k in VARIATION_STRENGTH_FIELDS]
-        number = positive_id(int(item.id[5:]))
-        if f"fill-{number:03d}" != item.id:
-            raise PaperInkError("书写区编号格式无效")
         return dict(id=number, locked=item.locked, text=item.text, x=item.x_mm, y=item.y_mm,
                     w=item.width_mm, h=item.height_mm, size=item.font_size_mm, gap=item.letter_spacing_mm,
                     line=item.line_height_mm, align=REVERSE[item.align], font=keys.index(item.font_key),
@@ -240,6 +162,7 @@ class Session:
                     if not pdf:
                         return None
                     doc, current = Document.load_project(path, pdf, catalog)
+        prepare_project(doc, keep_preview=True)
         pages, origins = [], []
         fonts = dict(doc.catalog.font_choices())
         keys = list(fonts)
@@ -277,6 +200,7 @@ class Session:
             except (TypeError, KeyError, IndexError, ValueError, PaperInkError):
                 continue
         return dict(initialInk=initial, project=self.project.name if self.project else None,
+                    paperBoxes={key: paper_box(doc, int(key)) for key in getattr(doc, "fit_frames", {})},
                     frames=getattr(doc, "fit_frames", {}), version=self.version, pages=pages, first=current - 1, anchors=origins, sizes=copy.deepcopy(doc.page_sizes_mm),
                     name="空白底稿" if action == "blank" else doc.pdf_path.name, blank=action == "blank",
                     fontErrors=self.library.skipped if self.library else 0,
@@ -299,7 +223,9 @@ class Session:
             raise PaperInkError("补充字体列表无效")
         priority = [self.font(i) for i in preferred]
         catalog = self.doc.catalog
-        return plan_fallbacks(catalog, item, priority, auto, limit, with_menus=with_menus)
+        menus, skipped = plan_fallbacks(catalog, item, priority, auto, limit, with_menus=with_menus)
+        return ([[self.keys.index(key) for key in row] for row in menus],
+                [self.keys.index(key) for key in skipped])
 
     def item(self, p, b, size=None):
         text = b["text"]
@@ -318,36 +244,16 @@ class Session:
                       paragraphs=translate(b.get("paras", {}), "align", ALIGN.__getitem__),
                       **dict(zip(VARIATION_STRENGTH_FIELDS, strengths)))
         item = FillItem.from_dict(values)
-        w, h = size or self.doc.page_sizes_mm[p - 1]
-        if (min(item.x_mm, item.y_mm) < 0 or min(item.width_mm, item.height_mm) < 1
-                or item.x_mm + item.width_mm > w + .001 or item.y_mm + item.height_mm > h + .001):
-            raise PaperInkError("书写区必须完整位于纸张内")
+        validate_region(item, size or self.doc.page_sizes_mm[p - 1])
         for style in item.runs.values():
             if style.get("font", item.font_key) not in self.fonts:
                 raise PaperInkError("选区字体不可用")
         return item
 
     def restore_locked(self, doc, item, lines=None):
-        """Use the old correction algorithm only when it reproduces the saved ink."""
-        if not item.locked or not item.simulation.get("correct") or "draft_version" in item.simulation:
-            return
-        original = next((i for i in self.doc.fills(item.page_number) if i.id == item.id), None)
-        if not original or not original.locked or original.layout_state != "valid":
-            return
-        # Never take coordinates from the browser or trust a project checksum alone.
-        if digest_obj(original.layout) != original.layout_sha256:
-            return
-        # Verify both the original full drafts and the earlier em-centred substitutions.
-        for compatibility in ({"legacy": True}, {"em_center": True}):
-            old_lines = [] if lines is not None else None
-            data = doc._layout(item, lines=old_lines, **compatibility)
-            if data["state"] == "valid" and data == original.layout:
-                item.simulation["draft_version"] = 1 if compatibility.get("legacy") else 2
-                item.layout, item.layout_state = data, "valid"
-                item.layout_sha256 = digest_obj(data)
-                if lines is not None:
-                    lines.extend(old_lines)
-                return True
+        if item.locked and item.simulation.get("correct") and "draft_version" not in item.simulation:
+            original = next((i for i in self.doc.fills(item.page_number) if i.id == item.id), None)
+            return doc.restore_locked(item, original, lines)
 
     def layout_key(self, doc, item, block, policy):
         return digest_obj([item.to_dict(), block.get("fallbacks", []), policy,
@@ -454,13 +360,7 @@ class Session:
                     if op == "inkPages":
                         files[f"PenLocus-{n}.pdf"] = ink_pdf_bytes(doc, n, allow_empty=True)
                         continue
-                    if n in doc.suggested_origins or not doc.calibration(n).is_valid:
-                        raise PaperInkError("请重新核对本页原点")
-                    job = build_grbl_job(doc, n, **doc.export_job_options())
-                    result = compare_grbl_job(job, replay_grbl(job["gcode"]))
-                    data = job["gcode"].encode("ascii")
-                    if not result["passed"] or hashlib.sha256(data).hexdigest() != job["sha256"]:
-                        raise PaperInkError("虚拟回放与计划笔迹不一致，已阻止导出")
+                    job, data, result = review_grbl_job(doc, n)
                     name = f"PenLocus-{n}.gcode"
                     jobs[name] = job
                     files[name] = data
@@ -470,7 +370,7 @@ class Session:
                 except PaperInkError as exc:
                     raise PaperInkError(f"第 {n} 页 · {exc}") from exc
         if machine:
-            signature = (digest_obj(state), tuple(digest_bytes(data) for data in files.values()))
+            signature = review_signature(state, jobs.values(), batch=True)
             if op == "batchReview":
                 self.review = signature
                 return reports
@@ -503,85 +403,27 @@ class Session:
         return paths[0].name if len(paths) == 1 else f"{len(paths)} 个文件"
 
     def fit_page(self, state):
-        """Transform native mm geometry about the sheet centre, before calibration."""
-        p = state["page"]
-        old = self.snapshot(state, single=True)
-        w, h = old.page_sizes_mm[p-1]
-        tw, th = old.paper_size(state["target"])
-        frame = old.fit_frames.get(str(p), [w, h])
-        # Reuse the original aspect ratio across portrait/landscape round trips.
-        blocks = copy.deepcopy(state["pages"][p-1])
-        fw, fh = frame
-        unit = min(w/fw, h/fh)
-        # Keep the background reference even if ink was added in a side margin.
-        originals = {item.id: item for item in old.fills(p)}
-        factor = min(tw/fw, th/fh)/unit
-
-        def scale(v):
-            return round(_finite(v, "尺寸") * factor, 12)
-
-        for b in blocks:
-            b["x"] = round((b["x"]-w/2)*factor+tw/2, 12)
-            b["y"] = round((b["y"]-h/2)*factor+th/2, 12)
-            if min(b["x"], b["y"]) < -1e-8:
-                raise PaperInkError("缩放后笔迹超出范围，请调整纸张大小")
-            b["x"], b["y"] = max(0, b["x"]), max(0, b["y"])
-            for k in ("w", "h", "size", "line", "gap", "dash_pitch", "hatch_pitch"):
-                if k in b:
-                    b[k] = scale(b[k])
-            if "kind" in b:
-                for k in ("paths", "solid_paths"):
-                    if k in b:
-                        b[k] = [[[scale(x), scale(y)] for x, y in line] for line in b[k]]
-                        # Editing rounds local points. The writer rounds absolute page points.
-                        for line in b[k]:
-                            previous = None
-                            for x, y in line:
-                                point = (round(x, 3), round(y, 3))
-                                absolute = (round(b["x"]+x, 3), round(b["y"]+y, 3))
-                                if previous and (point == previous[0] or absolute == previous[1]):
-                                    raise PaperInkError("缩放后相邻绘迹点在 0.001 mm 精度下重合，请增大纸张")
-                                previous = point, absolute
-                continue
-            for styles in (b.get("runs", {}), b.get("paras", {})):
-                for style in styles.values():
-                    for key in ("size", "gap", "line"):
-                        if key in style:
-                            style[key] = scale(style[key])
-            sim = b.get("simulation", {})
-            version = originals[f"fill-{b['id']:03d}"].simulation.get("draft_version")
-            if version and b.get("locked"):
-                sim["draft_version"] = version
-            if sim.get("correct") or "gap" in sim:
-                sim["gap"] = scale(sim.get("gap", .6))
-                sim["stroke_scale"] = scale(sim.get("stroke_scale", 1))
-        pages, sizes, anchors = list(state["pages"]), list(state["sizes"]), list(state["anchors"])
-        pages[p-1], sizes[p-1], anchors[p-1] = blocks, [tw, th], None
-        frames = {**old.fit_frames, str(p): frame}
-        new = self.snapshot(dict(state, pages=pages, sizes=sizes, anchors=anchors, frames=frames), single=True)
-        old._ensure_layout(p)
-        new._ensure_layout(p)
-        for a, b in zip(old.fills(p), new.fills(p), strict=True):
-            if a.layout_state != "valid":
-                continue
-            if b.layout_state != "valid":
-                raise PaperInkError("缩放后笔迹超出范围，请调整纸张大小")
-            # Reject rewraps and changed locked corrections instead of silently moving ink.
-            left, right = a.layout["placements"], b.layout["placements"]
-            if len(left) != len(right) or any(
-                    x["glyph_id"] != y["glyph_id"] or
-                    abs((x["origin_mm"][0]-w/2)*factor+tw/2-y["origin_mm"][0]) > .002 or
-                    abs((x["origin_mm"][1]-h/2)*factor+th/2-y["origin_mm"][1]) > .002
-                    for x, y in zip(left, right)):
-                raise PaperInkError("缩放将改变文字布局，已保留原尺寸")
-            if a.locked:
-                for x, y in zip(left, right):
-                    src, dst = x["strokes_mm"], y["strokes_mm"]
-                    if len(src) != len(dst) or any(len(u) != len(v) or any(
-                            abs((i-w/2)*factor+tw/2-k) > .002 or abs((j-h/2)*factor+th/2-l) > .002
-                            for (i, j), (k, l) in zip(u, v)) for u, v in zip(src, dst)):
-                        raise PaperInkError("锁定笔迹无法等比缩放，已保留原尺寸")
-        return dict(blocks=blocks, frame=frame)
+        page = state["page"]
+        doc = self.snapshot(state, single=True)
+        fit = state.get("fit", True)
+        resize_page(doc, page, state["target"], fit=fit)
+        # Preserve ordering, UI-only settings and explicit fallback selections.
+        blocks = []
+        text, drawings = iter(doc.fills(page)), iter(doc.drawings.get(page, []))
+        for original in state["pages"][page-1]:
+            if not fit:
+                blocks.append(original)
+            elif "kind" in original:
+                blocks.append(next(drawings))
+            else:
+                block = dict(original)
+                data = self.block(next(text), self.keys)
+                for key in ("x", "y", "w", "h", "size", "line", "gap", "runs", "paras", "simulation"):
+                    if key in block or data[key]:
+                        block[key] = data[key]
+                blocks.append(block)
+        frame = doc.fit_frames.get(str(page), doc.page_sizes_mm[page-1] if fit else None)
+        return dict(blocks=blocks, frame=frame, box=paper_box(doc, page))
 
     def execute(self, op, state):
         if op in ("blank", "open", "import"):
@@ -680,13 +522,10 @@ class Session:
                 export_ink_pdf(doc, p, target)
                 return target.name
             return None
-        if op not in ("review", "gcode") or p in doc.suggested_origins or not doc.calibration(p).is_valid:
+        if op not in ("review", "gcode"):
             raise PaperInkError("请重新核对本页原点")
-        job = build_grbl_job(doc, p, **doc.export_job_options())
-        compared = compare_grbl_job(job, replay_grbl(job["gcode"]))
-        if not compared["passed"]:
-            raise PaperInkError("虚拟回放与计划笔迹不一致，已阻止导出")
-        signature = (digest_obj(state), job["sha256"])
+        job, _, compared = review_grbl_job(doc, p)
+        signature = review_signature(state, [job], batch=False)
         if op == "review":
             self.review = signature
             return dict(strokes=job["strokes"], points=job["pen_down_points"], lines=job["command_lines"],
@@ -820,7 +659,7 @@ def launch(root, *, on_start=None, hidden=False):
                                    localization={"global.quitConfirmation": quit_prompt(read_preferences("settings"))})
     worker = ThreadPoolExecutor(max_workers=1)
     session = Session(GlyphCatalog(preferred_font_asset(root)), lambda *args: choose(window, *args),
-                      theme_path().parent / "fonts")
+                      font_directory())
 
     # Each window remembers its own layout. Only an actual exit publishes it.
     panels = read_preferences("panels")

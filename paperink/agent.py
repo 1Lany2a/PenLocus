@@ -13,13 +13,14 @@ from PIL import Image, ImageDraw
 
 from .core import (MIN_TEXT_MM, MAX_TEXT_MM, Document, FillItem, GlyphCatalog, PaperInkError, VARIATION_STRENGTH_FIELDS,
                    preferred_font_asset)
-from .desktop import Session, plan_fallbacks, project_catalog, theme_path
 from .drawing import (MAX_ITEMS, MAX_POINTS, checked_drawings, drawing_item, erase_drawings,
                       read_strokes, transform_drawings)
-from .font_library import EXTENSIONS, FontLibrary, sample_strokes
-from .machine import build_grbl_job
+from .font_library import (EXTENSIONS, FontLibrary, font_directory,
+                           plan_fallbacks, project_catalog, sample_strokes)
+from .machine import review_grbl_job
+from .paper import resize_page
+from .project_rules import prepare_project
 from .preview import composite_pdf_files, ink_pdf_bytes
-from .replay import compare_grbl_job, replay_grbl
 
 LIMIT = 160 * 1024 * 1024
 RECT = "x_mm y_mm width_mm height_mm"
@@ -211,17 +212,7 @@ def paper_size(args, blank=False):
 
 
 def change_size(doc, page, size):
-    doc._check_page(page)
-    if any(b.x_mm+b.width_mm > size[0]+.001 or b.y_mm+b.height_mm > size[1]+.001 for b in doc.fills(page)):
-        raise PaperInkError("新纸张放不下本页的书写区")
-    if any(b["x"]+b["w"] > size[0]+.00051 or b["y"]+b["h"] > size[1]+.00051
-           for b in doc.drawings.get(page, [])):
-        raise PaperInkError("新纸张放不下本页的绘迹")
-    if doc.page_sizes_mm[page-1] != size:
-        doc.page_sizes_mm[page-1] = size
-        getattr(doc, "fit_frames", {}).pop(str(page), None)
-        doc.calibrations.pop(page, None)
-        doc.suggested_origins.pop(page, None)
+    resize_page(doc, page, size, fit=False)
 
 
 def drawing_info(b):
@@ -365,8 +356,7 @@ def resolve_fonts(catalog, item, args, auto):
         raise PaperInkError("补充字体不可用，请用 list_fonts 查看字体键")
     _, skipped = plan_fallbacks(catalog, item, preferred, args.get("auto_fallback", auto),
                                 args.get("fallback_limit", 3))
-    keys = list(catalog.fonts)
-    return dict(fallback_fonts=item.fallback_fonts, skipped_fonts=[keys[i] for i in skipped])
+    return dict(fallback_fonts=item.fallback_fonts, skipped_fonts=skipped)
 
 
 def edit_block(doc, block, args, *, new=False):
@@ -516,11 +506,13 @@ def reviewed_code(doc, page):
     mark = origin(doc, page)
     if not mark:
         raise PaperInkError("请先选择本页书写原点")
+    # Preview the proposed mark in isolation. Declining must not calibrate the document.
+    trial = copy.copy(doc)
+    trial.calibrations = doc.calibrations.copy()
+    trial.suggested_origins = doc.suggested_origins.copy()
     old = doc.calibrations.get(page)
-    doc.set_calibration(page, origin_page_mm=mark["xy_mm"], bounds_mm=old.bounds_mm if old else None)
-    job = build_grbl_job(doc, page, **doc.export_job_options())
-    if not compare_grbl_job(job, replay_grbl(job["gcode"]))["passed"]:
-        raise PaperInkError("虚拟回放校验失败")
+    trial.set_calibration(page, origin_page_mm=mark["xy_mm"], bounds_mm=old.bounds_mm if old else None)
+    job, payload, _ = review_grbl_job(trial, page)
     x, y = mark["xy_mm"]
     msg = (f"第 {page} 页 · {job['strokes']} 笔 · 原点 X {x} / Y {y} mm\n"
            f"纸张 {doc.page_sizes_mm[page-1][0]:g} × {doc.page_sizes_mm[page-1][1]:g} mm，"
@@ -531,7 +523,7 @@ def reviewed_code(doc, page):
            "确认此原点和设置并保存 G-code？仅生成文件，不发送到机器。\n\n" + doc.pdf_path.name)
     if not confirm(msg):
         raise PaperInkError("未获本机用户确认，未导出。可在 Windows 桌面版中打开工程核对。")
-    return job["gcode"].encode("ascii")
+    return payload
 
 
 class Workspace:
@@ -540,8 +532,7 @@ class Workspace:
         if not self.root.is_dir() or self.root == Path(self.root.anchor):
             raise PaperInkError("请选择独立的文档目录")
         self.catalog = None
-        self.font_dir = font_dir or (theme_path().parent / "fonts" if os.name == "nt"
-                                     else Path.home() / ".local/share/PenLocus/fonts")
+        self.font_dir = font_dir or font_directory()
         self.library = None
 
     def file(self, name, suffixes, new=False):
@@ -605,23 +596,7 @@ class Workspace:
         pdf = self.file(meta["pdf_filename"], (".pdf",))
         catalog = project_catalog(self.catalog, meta.get("catalog_sha256"), self.library)
         doc, current = Document.load_project(path, pdf, catalog)
-        # Reconstruct trusted strokes from validated text as in the desktop editor.
-        adapter = Session(catalog, None)
-        adapter.keys = list(dict(catalog.font_choices()))
-        adapter.fonts = catalog.fonts
-        adapter.doc = doc
-        for p in range(1, doc.page_count+1):
-            for item in doc.fills(p):
-                adapter.item(p, adapter.block(item, adapter.keys))
-                # Identify unversioned locked drafts before dropping untrusted cached coordinates.
-                if (item.locked and item.simulation.get("correct") and
-                        "draft_version" not in item.simulation and item.layout_state == "valid"):
-                    if adapter.restore_locked(doc, item):
-                        continue
-                    if doc._layout(item) != item.layout:
-                        raise PaperInkError(f"{item.id} 的锁定笔迹无法验证，请在桌面版确认后重新锁定")
-                    item.simulation["draft_version"] = 3
-                item.layout, item.layout_sha256, item.layout_state = None, "", "unplanned"
+        prepare_project(doc)
         return doc, current
 
     def call(self, name, args):

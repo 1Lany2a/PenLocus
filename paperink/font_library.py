@@ -6,13 +6,14 @@ from collections import OrderedDict
 from collections.abc import Mapping
 import gzip
 import io
+import os
 import json
 from pathlib import Path
 
 import pymupdf
 from pymupdf import mupdf
 
-from .core import FONT_MEMBER_SCHEMA, PaperInkError, Glyph, digest_bytes, digest_obj
+from .core import FONTS_DEFAULT, GlyphCatalog, FONT_MEMBER_SCHEMA, PaperInkError, Glyph, digest_bytes, digest_obj
 from .open_strokes import EM_MM, decode_medians
 
 LIMIT = 48 * 1024 * 1024
@@ -225,3 +226,80 @@ def sample(catalog, key, text):
     strokes, info = sample_strokes(catalog, key, text)
     paths = ["M" + " ".join(f"{x:.3f},{y:.3f}" for x, y in line) for line in strokes if len(line) > 1]
     return dict(path="".join(paths), dots=[line[0] for line in strokes if len(line) == 1], **info)
+
+def font_directory():
+    if os.name == "nt":
+        return Path(os.environ["LOCALAPPDATA"]) / "PenLocus" / "fonts"
+    return Path.home() / ".local/share/PenLocus/fonts"
+
+
+def project_catalog(catalog, recorded, library=None):
+    """Resolve only known bundled assets, never a font path from the project."""
+    from .open_strokes import OPEN_DATA, SHA256
+    if recorded == catalog.source_sha256 or recorded in catalog.compatible_project_sha256s:
+        return catalog
+    path = FONTS_DEFAULT
+    if recorded == SHA256:
+        path = catalog.source_path.with_name(OPEN_DATA)
+        if not path.is_file():
+            raise PaperInkError("工程需要文鼎楷体中线，请安装配套的 graphics.txt")
+    if path.resolve() == catalog.source_path:
+        return catalog
+    fallback = GlyphCatalog(path)
+    if recorded != fallback.source_sha256:
+        return catalog  # Document.load_project reports the mismatch.
+    if library:
+        fallback.fonts.update(library.imported)
+    return fallback
+
+
+def plan_fallbacks(catalog, item, priority, auto, limit, *, with_menus=False):
+    """Use the same font order and coverage rules for desktop, CLI and MCP."""
+    keys = list(catalog.fonts)
+    item.fallback_fonts = []
+    missing = set()
+    for key, chars in item.font_requests().items():
+        missing.update(chars - catalog.matching_chars(key, chars))
+    menus, skipped = [], []
+    if not missing:
+        return menus, skipped
+
+    # Project choices are part of the layout. The preference only limits new matches.
+    coverage = {}
+    remaining = missing.copy()
+    for key in priority:
+        if not remaining:
+            break
+        coverage[key] = catalog.matching_chars(key, missing)
+        if remaining.intersection(coverage[key]):
+            item.fallback_fonts.append(key)
+            remaining.difference_update(coverage[key])
+    if not with_menus and (not remaining or not auto or len(item.fallback_fonts) >= limit):
+        return menus, skipped
+
+    # Only optional candidates may fail. Primary, run and requested faces above are strict.
+    for key in keys:
+        if key in coverage:
+            continue
+        try:
+            coverage[key] = catalog.matching_chars(key, missing)
+        except PaperInkError:
+            if key not in catalog._members:
+                raise
+            skipped.append(key)
+    slot = 0
+    while missing and (slot < len(item.fallback_fonts) or slot < limit):
+        available = [key for key in keys
+                     if key in coverage and not coverage[key].isdisjoint(missing)]
+        if not available:
+            break
+        if with_menus:
+            menus.append(available)
+        if slot == len(item.fallback_fonts):
+            if not auto:
+                break
+            best = max(available, key=lambda key: len(coverage[key] & missing))
+            item.fallback_fonts.append(best)
+        missing.difference_update(coverage[item.fallback_fonts[slot]])
+        slot += 1
+    return menus, skipped

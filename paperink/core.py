@@ -702,12 +702,16 @@ class FillItem:
         return obj
 
 
+def fit_scale(size, frame):
+    return min(size[0]/frame[0], size[1]/frame[1])
+
+
 def background_box_mm(doc, page_number):
     width, height = doc.page_sizes_mm[page_number - 1]
     frame = getattr(doc, "fit_frames", {}).get(str(page_number))
     if not frame:
         return 0, 0, width, height
-    scale = min(width / frame[0], height / frame[1])
+    scale = fit_scale((width, height), frame)
     dx, dy = (width - frame[0] * scale) / 2, (height - frame[1] * scale) / 2
     return dx, dy, width - dx, height - dy
 
@@ -942,6 +946,28 @@ class Document:
         """
         self._ensure_layout(page_number)
         return self._snapshot(page_number)
+
+    def restore_locked(self, item, original, lines=None):
+        """Check saved corrections before any layout cache can be regenerated."""
+        if not item.locked or not item.simulation.get("correct"):
+            return False
+        if not original or not original.locked or original.layout_state != "valid":
+            return False
+        if original.layout and digest_obj(original.layout) == original.layout_sha256:
+            declared = item.simulation.get("draft_version")
+            # Unversioned projects must reproduce the exact saved ink. A declared
+            # version is authoritative and must never fall back to another one.
+            for version in ((declared,) if declared else (1, 2, 3)):
+                trial = [] if lines is not None else None
+                data = self._layout(item, lines=trial, legacy=version == 1, em_center=version == 2)
+                if data["state"] == "valid" and data == original.layout:
+                    item.simulation["draft_version"] = version
+                    item.layout, item.layout_state = data, "valid"
+                    item.layout_sha256 = digest_obj(data)
+                    if lines is not None:
+                        lines.extend(trial)
+                    return True
+        raise PaperInkError(f"{item.id} 的锁定笔迹无法验证，请使用原工程或备份")
 
     def _ensure_layout(self, page_number=None):
         """Prepare ink without copying every point into an unused snapshot."""
@@ -1663,6 +1689,14 @@ class Document:
         doc.next_id = max([int(project.get("next_id", 1))] + [int(i.split("-")[1]) + 1 for i in seen])
         current = project.get("current_page", 1)
         doc._check_page(current)
+        for items in doc._fills.values():
+            for item in items:
+                if item.locked and item.simulation.get("correct"):
+                    if item.layout_state == "valid":
+                        doc.restore_locked(item, item)
+                    elif item.layout_state == "unplanned":
+                        # No historical paths to identify. Use the normal layout once.
+                        item.simulation.setdefault("draft_version", 3)
         doc._ensure_layout()
         doc.project_digest = digest_bytes(project_bytes)
         return doc, current
