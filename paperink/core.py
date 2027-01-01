@@ -141,9 +141,13 @@ def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest
     temp = Path(handle.name)
     try:
         with handle:
-            handle.write(data)
+            written = handle.write(data)
+            if written != len(data):
+                raise OSError("写入长度不足，未发布不完整文件")
             handle.flush()
             os.fsync(handle.fileno())
+        if temp.stat().st_size != len(data):
+            raise OSError("暂存文件长度不符，未发布不完整文件")
         if expected_digest is not None:
             # Serialize cooperating writers and check *after* staging the new bytes.
             with _project_lock(path):
