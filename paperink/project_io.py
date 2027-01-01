@@ -69,13 +69,35 @@ def is_legacy_pdf_name(name):
     return name.startswith(".")
 
 
+_FALLBACK_COMPANION_STEM = "companion"
+
+
+def _visible_companion_stem(target):
+    name = target.name
+    lower = name.lower()
+    for suffix in (".plx", ".paperink"):
+        if lower.endswith(suffix):
+            stem = name[:-len(suffix)].lstrip(".")
+            break
+    else:
+        stem = target.stem.lstrip(".")
+    if not stem.strip(" ."):
+        return _FALLBACK_COMPANION_STEM
+    try:
+        checked_pdf_name(stem + ".pdf")
+    except PaperInkError:
+        return _FALLBACK_COMPANION_STEM
+    return stem
+
+
 def _fresh_companion(target, reserved=None):
     """Pick an unused visible companion name; exclusive creation still arbitrates races."""
-    candidate = target.with_suffix(".pdf")
+    stem = _visible_companion_stem(target)
+    candidate = target.with_name(stem + ".pdf")
     index = 1
     while (reserved is not None and candidate == reserved) or os.path.lexists(candidate):
         suffix = ".source.pdf" if index == 1 else f".source-{index}.pdf"
-        candidate = target.with_suffix(suffix)
+        candidate = target.with_name(stem + suffix)
         index += 1
     checked_pdf_name(candidate.name)
     return candidate

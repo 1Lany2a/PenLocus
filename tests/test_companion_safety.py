@@ -1,7 +1,9 @@
 # 域笔PenLocus contributors | AGPL-3.0-only
 # See NOTICE for the attribution requirement under section 7(b).
 """Companion PDF recovery, visible-name migration and publication races."""
+import errno
 import json
+import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
@@ -169,6 +171,181 @@ class CompanionSafetyTests(TestCase):
         self.assertEqual((folder / "legacy.source.pdf").read_bytes(), old_bytes)
         self.assertEqual(old_pdf.read_bytes(), old_bytes)
         self.assertEqual(json.loads(project.read_text("utf8"))["pdf_filename"], "legacy.source.pdf")
+
+    def test_hidden_project_names_migrate_from_stem_and_keep_old_files(self):
+        cases = [
+            (".legacy.plx", ".pdf", "legacy.pdf"),
+            (".legacy.plx", ".reference.pdf", "legacy.pdf"),
+            ("..legacy.plx", ".reference.pdf", "legacy.pdf"),
+            ("...legacy.plx", ".pdf", "legacy.pdf"),
+            (".a.b.plx", ".reference.pdf", "a.b.pdf"),
+            ("..a.b.plx", ".pdf", "a.b.pdf"),
+        ]
+        for index, (project_name, companion, expected) in enumerate(cases):
+            with self.subTest(project=project_name, companion=companion):
+                folder = self.root / f"hidden-{index}"
+                project, old_pdf = self.legacy(folder, project_name=project_name, companion=companion)
+                old_bytes = old_pdf.read_bytes()
+                old_digest = core.digest_bytes(old_bytes)
+                doc, _ = core.Document.load_project(project, None, self.catalog)
+                before_paths = doc.preview_paths(1)
+                before_project = project.read_bytes()
+                session = Session(self.catalog, lambda *args, p=project: p)
+                state = dict(session.open("open"), page=1)
+                result = session.execute("save", dict(state, returnFallbacks=True))
+                self.assertEqual(result["name"], project_name)
+                self.assertEqual(result["companion"], expected)
+                self.assertEqual(result["migratedCompanion"], companion)
+                self.assertNotEqual(project.read_bytes(), before_project)
+                self.assertEqual(old_pdf.read_bytes(), old_bytes)
+                self.assertTrue(old_pdf.is_file())
+                self.assertEqual((folder / expected).read_bytes(), old_bytes)
+                self.assertFalse(expected.startswith("."))
+                record = json.loads(project.read_text("utf8"))
+                self.assertEqual(record["pdf_filename"], expected)
+                reopened, _ = core.Document.load_project(project, None, self.catalog)
+                self.assertEqual(reopened.pdf_path.name, expected)
+                self.assertEqual(reopened.pdf_sha256, old_digest)
+                self.assertEqual(reopened.project_digest, core.digest_bytes(project.read_bytes()))
+                self.assertEqual(reopened.preview_paths(1), before_paths)
+                self.assertEqual(reopened.fills(1)[0].text, "一二三十")
+                self.assertEqual(session.project, project)
+                self.assertEqual(session.doc.pdf_path, folder / expected)
+                workspace = Workspace(folder, folder / "library")
+                with self.assertRaisesRegex(core.PaperInkError, "只接受工作目录内的普通文件名"):
+                    workspace.call("open_project", {"project": project_name})
+
+    def test_hidden_project_core_direct_save_keeps_strokes_and_digest(self):
+        folder = self.root / "hidden-core"
+        project, old_pdf = self.legacy(folder, project_name="..legacy.plx", companion=".pdf")
+        old_bytes = old_pdf.read_bytes()
+        doc, _ = core.Document.load_project(project, None, self.catalog)
+        before_paths = doc.preview_paths(1)
+        before_digest = doc.project_digest
+        digest = doc.save_project(project, expected_digest=before_digest)
+        self.assertEqual(digest, core.digest_bytes(project.read_bytes()))
+        self.assertEqual(doc.pdf_path, folder / "legacy.pdf")
+        self.assertEqual(old_pdf.read_bytes(), old_bytes)
+        self.assertEqual((folder / "legacy.pdf").read_bytes(), old_bytes)
+        self.assertEqual(json.loads(project.read_text("utf8"))["pdf_filename"], "legacy.pdf")
+        reopened, _ = core.Document.load_project(project, None, self.catalog)
+        self.assertEqual(reopened.project_digest, digest)
+        self.assertEqual(reopened.pdf_sha256, core.digest_bytes(old_bytes))
+        self.assertEqual(reopened.preview_paths(1), before_paths)
+        self.assertEqual(reopened.fills(1)[0].text, "一二三十")
+
+    def test_visible_companion_name_fallbacks_and_collision_sequence(self):
+        folder = self.root / "names"
+        folder.mkdir()
+        cases = [
+            (".legacy.plx", "legacy.pdf"),
+            ("..legacy.plx", "legacy.pdf"),
+            (".a.b.plx", "a.b.pdf"),
+            (".plx", "companion.pdf"),
+            ("...plx", "companion.pdf"),
+            (".bad:name.plx", "companion.pdf"),
+            (". .plx", "companion.pdf"),
+        ]
+        for name, expected in cases:
+            with self.subTest(name=name):
+                self.assertEqual(project_io._fresh_companion(folder / name), folder / expected)
+        if getattr(os.path, "isreserved", lambda s: False)("CON.pdf"):
+            self.assertEqual(project_io._fresh_companion(folder / ".CON.plx"), folder / "companion.pdf")
+        occupied = self.root / "occupied-fallback"
+        occupied.mkdir()
+        (occupied / "companion.pdf").write_bytes(b"one")
+        (occupied / "companion.source.pdf").write_bytes(b"two")
+        self.assertEqual(project_io._fresh_companion(occupied / ".plx"), occupied / "companion.source-2.pdf")
+        self.assertEqual((occupied / "companion.pdf").read_bytes(), b"one")
+        self.assertEqual((occupied / "companion.source.pdf").read_bytes(), b"two")
+
+    def test_hidden_project_migration_skips_occupied_visible_names_without_takeover(self):
+        folder = self.root / "hidden-occupied"
+        project, old_pdf = self.legacy(folder, project_name=".legacy.plx", companion=".reference.pdf")
+        old_bytes = old_pdf.read_bytes()
+        visible = folder / "legacy.pdf"
+        visible_source = folder / "legacy.source.pdf"
+        visible.write_bytes(b"external one")
+        visible_source.write_bytes(b"external two")
+        session = Session(self.catalog, lambda *args: project)
+        state = dict(session.open("open"), page=1)
+        result = session.execute("save", dict(state, returnFallbacks=True))
+        self.assertEqual(result["companion"], "legacy.source-2.pdf")
+        self.assertEqual(result["migratedCompanion"], ".reference.pdf")
+        self.assertEqual(visible.read_bytes(), b"external one")
+        self.assertEqual(visible_source.read_bytes(), b"external two")
+        self.assertEqual(old_pdf.read_bytes(), old_bytes)
+        self.assertEqual((folder / "legacy.source-2.pdf").read_bytes(), old_bytes)
+        self.assertEqual(json.loads(project.read_text("utf8"))["pdf_filename"], "legacy.source-2.pdf")
+        reopened, _ = core.Document.load_project(project, None, self.catalog)
+        self.assertEqual(reopened.pdf_path.name, "legacy.source-2.pdf")
+        self.assertEqual(reopened.project_digest, core.digest_bytes(project.read_bytes()))
+        self.assertEqual(reopened.fills(1)[0].text, "一二三十")
+
+    def test_hidden_project_migration_race_preserves_state_and_retries_safely(self):
+        folder = self.root / "hidden-race"
+        project, old_pdf = self.legacy(folder, project_name=".legacy.plx", companion=".reference.pdf")
+        old_bytes = old_pdf.read_bytes()
+        before_project = project.read_bytes()
+        before_digest = core.digest_bytes(before_project)
+        session = Session(self.catalog, lambda *args: project)
+        state = dict(session.open("open"), page=1)
+        real = project_io._fresh_companion
+        claimed = []
+
+        def claim(target, reserved=None):
+            candidate = real(target, reserved)
+            candidate.write_bytes(old_bytes)
+            claimed.append(candidate)
+            return candidate
+
+        with patch.object(project_io, "_fresh_companion", side_effect=claim):
+            with self.assertRaisesRegex(core.PaperInkError, "文件名已被占用"):
+                session.execute("save", dict(state, returnFallbacks=True))
+        self.assertEqual(claimed, [folder / "legacy.pdf"])
+        self.assertEqual((folder / "legacy.pdf").read_bytes(), old_bytes)
+        self.assertEqual(old_pdf.read_bytes(), old_bytes)
+        self.assertEqual(project.read_bytes(), before_project)
+        self.assertEqual(session.project, project)
+        self.assertEqual(session.project_digest, before_digest)
+        self.assertEqual(session.doc.pdf_path, old_pdf)
+        retry = session.execute("save", dict(state, returnFallbacks=True))
+        self.assertEqual(retry["companion"], "legacy.source.pdf")
+        self.assertEqual(retry["migratedCompanion"], ".reference.pdf")
+        self.assertEqual((folder / "legacy.pdf").read_bytes(), old_bytes)
+        self.assertEqual((folder / "legacy.source.pdf").read_bytes(), old_bytes)
+        self.assertEqual(old_pdf.read_bytes(), old_bytes)
+        self.assertEqual(json.loads(project.read_text("utf8"))["pdf_filename"], "legacy.source.pdf")
+        reopened, _ = core.Document.load_project(project, None, self.catalog)
+        self.assertEqual(reopened.pdf_path.name, "legacy.source.pdf")
+        self.assertEqual(reopened.project_digest, core.digest_bytes(project.read_bytes()))
+        self.assertEqual(reopened.fills(1)[0].text, "一二三十")
+
+    def test_hidden_project_plx_publish_failure_keeps_state_and_old_companion(self):
+        folder = self.root / "hidden-plx-fail"
+        project, old_pdf = self.legacy(folder, project_name=".legacy.plx", companion=".pdf")
+        old_bytes = old_pdf.read_bytes()
+        before_project = project.read_bytes()
+        before_digest = core.digest_bytes(before_project)
+        session = Session(self.catalog, lambda *args: project)
+        state = dict(session.open("open"), page=1)
+        real = core._atomic_write
+
+        def fail_project(dest, data, **kwargs):
+            if Path(dest).resolve() == project.resolve():
+                raise OSError(errno.EIO, "simulated project publish failure")
+            return real(dest, data, **kwargs)
+
+        with patch.object(core, "_atomic_write", side_effect=fail_project):
+            with self.assertRaisesRegex(core.PaperInkError, "工程未保存，未删除新建的底稿副本"):
+                session.execute("save", dict(state, returnFallbacks=True))
+        self.assertEqual(project.read_bytes(), before_project)
+        self.assertEqual(old_pdf.read_bytes(), old_bytes)
+        self.assertEqual((folder / "legacy.pdf").read_bytes(), old_bytes)
+        self.assertEqual(session.project, project)
+        self.assertEqual(session.project_digest, before_digest)
+        self.assertEqual(session.doc.pdf_path, old_pdf)
+        self.assertEqual(list(self.root.glob("*.lock")), [])
 
     def test_session_same_directory_invalid_companion_is_rejected_without_rename(self):
         session, state = self.blank_session()
