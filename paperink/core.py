@@ -575,6 +575,8 @@ class FillItem:
     locked: bool = False
     simulation: dict = field(default_factory=dict)
     fallback_fonts: list[str] = field(default_factory=list)
+    # Absent in ordinary files. Version 1 treats non-ASCII spaces as glyphs.
+    layout_version: int | None = None
 
     @staticmethod
     def validate_simulation(settings):
@@ -595,12 +597,17 @@ class FillItem:
             if not low <= _finite(settings[name], name) <= high:
                 raise PaperInkError("手写模拟参数超出范围")
 
+    def spacing(self, char):
+        if self.locked and self.layout_version == 1:
+            return char in " \t\r\n"
+        return is_spacing(char)
+
     def font_requests(self):
         # Run keys use the UTF-16 offsets exposed by the editor.
         requests = {}
         pos = 0
         for char in self.text:
-            if not is_spacing(char):
+            if not self.spacing(char):
                 key = self.runs.get(str(pos), {}).get("font", self.font_key)
                 requests.setdefault(key, set()).add(char)
             pos += 2 if ord(char) > 0xffff else 1
@@ -662,7 +669,7 @@ class FillItem:
 
     def to_dict(self):
         return {key: getattr(self, key) for key in self.__dataclass_fields__
-                if key not in ("runs", "paragraphs", "letter_spacing_mm", "locked", "simulation", "fallback_fonts") or getattr(self, key)}
+                if key not in ("runs", "paragraphs", "letter_spacing_mm", "locked", "simulation", "fallback_fonts", "layout_version") or getattr(self, key)}
 
     @classmethod
     def from_dict(cls, data):
@@ -682,6 +689,9 @@ class FillItem:
         if isinstance(obj.simulation, dict):
             obj.simulation.pop("frequency", None)  # Retired from the initial desktop preview.
         cls.validate_simulation(obj.simulation)
+        if "layout_version" in data and (type(obj.layout_version) is not int
+                                         or obj.layout_version not in (1, 2) or not obj.locked):
+            raise PaperInkError("工程填写块排版版本无效")
         if not isinstance(obj.locked, bool):
             raise PaperInkError("书写区锁定状态无效")
         if not isinstance(obj.variation_enabled, bool):
@@ -948,26 +958,8 @@ class Document:
         return self._snapshot(page_number)
 
     def restore_locked(self, item, original, lines=None):
-        """Check saved corrections before any layout cache can be regenerated."""
-        if not item.locked or not item.simulation.get("correct"):
-            return False
-        if not original or not original.locked or original.layout_state != "valid":
-            return False
-        if original.layout and digest_obj(original.layout) == original.layout_sha256:
-            declared = item.simulation.get("draft_version")
-            # Unversioned projects must reproduce the exact saved ink. A declared
-            # version is authoritative and must never fall back to another one.
-            for version in ((declared,) if declared else (1, 2, 3)):
-                trial = [] if lines is not None else None
-                data = self._layout(item, lines=trial, legacy=version == 1, em_center=version == 2)
-                if data["state"] == "valid" and data == original.layout:
-                    item.simulation["draft_version"] = version
-                    item.layout, item.layout_state = data, "valid"
-                    item.layout_sha256 = digest_obj(data)
-                    if lines is not None:
-                        lines.extend(trial)
-                    return True
-        raise PaperInkError(f"{item.id} 的锁定笔迹无法验证，请使用原工程或备份")
+        from .project_rules import restore_locked
+        return restore_locked(self, item, original, lines)
 
     def _ensure_layout(self, page_number=None):
         """Prepare ink without copying every point into an unused snapshot."""
@@ -979,6 +971,10 @@ class Document:
                 self._layout_item(item)
 
     def _layout_item(self, item: FillItem):
+        if item.locked:
+            from .project_rules import has_locked_layout
+            if has_locked_layout(item):
+                return
         if item.layout_state in ("valid", "overflow", "missing") and item.layout is not None and item.layout_sha256:
             # Older projects can have a cached false missing-glyph result for spaces.
             stale = item.layout_state == "missing" and any(isinstance(c, str) and is_spacing(c) for c in item.layout.get("missing", []))
@@ -1067,7 +1063,7 @@ class Document:
                 style = item.runs.get(str(pos), {})
                 scale = style.get("size", item.font_size_mm) / 6.85
                 spacing = style.get("gap", item.letter_spacing_mm)
-                if is_spacing(ch):
+                if item.spacing(ch):
                     # Keep full-width paragraph indents and the editor's UTF-16 offsets.
                     if ch in ("\u3000", "\u2003"):
                         advance = 6.85 * scale
@@ -1090,7 +1086,7 @@ class Document:
                 if ch in (" ", "\t") and not used:
                     advance = 0
                 before = row[-1][-1] if row else 0
-                if ch in ("\u200b", "\ufeff"):
+                if item.spacing(ch) and ch in ("\u200b", "\ufeff"):
                     # Preserve the caret offset and carry the previous tracking through once.
                     spacing, before, scale = before, 0, 0
                 count, shift, total = 1, 0, advance
@@ -1130,7 +1126,7 @@ class Document:
                             mistakes = []
                     shift = total + gap if mistakes else 0
                     total += shift
-                if used and used + before + total > limit and not is_spacing(ch):
+                if used and used + before + total > limit and not item.spacing(ch):
                     placed_rows.append((row, used, start, pos, fmt))
                     row, used, start, before = [], 0.0, pos, 0
                 if shift:
@@ -1165,15 +1161,15 @@ class Document:
                     # Report actual unresolved occurrences, including repeated characters.
                     # A run may cover a glyph that another font on this same line lacks.
                     for cell, (char, _, glyph, *_) in zip(lines[-1]["chars"], row, strict=True):
-                        if glyph is None and not is_spacing(char):
+                        if glyph is None and not item.spacing(char):
                             cell["missing"] = True
             if y + 7.9 * tallest > top + h + POSITION_TOLERANCE_MM:
                 overflow = True
-                content.append({"kind": "unplaced_line", "text": "".join(t[0] for t in row if not is_spacing(t[0]))})
+                content.append({"kind": "unplaced_line", "text": "".join(t[0] for t in row if not item.spacing(t[0]))})
             else:
                 pending = None
                 for ch, pos, glyph, s, dx, width, spacing in row:
-                    if is_spacing(ch):
+                    if item.spacing(ch):
                         continue
                     x = origin + dx
                     if pos in marks:
@@ -1689,14 +1685,8 @@ class Document:
         doc.next_id = max([int(project.get("next_id", 1))] + [int(i.split("-")[1]) + 1 for i in seen])
         current = project.get("current_page", 1)
         doc._check_page(current)
-        for items in doc._fills.values():
-            for item in items:
-                if item.locked and item.simulation.get("correct"):
-                    if item.layout_state == "valid":
-                        doc.restore_locked(item, item)
-                    elif item.layout_state == "unplanned":
-                        # No historical paths to identify. Use the normal layout once.
-                        item.simulation.setdefault("draft_version", 3)
+        from .project_rules import verify_locked_items
+        verify_locked_items(doc)
         doc._ensure_layout()
         doc.project_digest = digest_bytes(project_bytes)
         return doc, current

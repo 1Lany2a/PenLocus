@@ -1,7 +1,9 @@
 # 域笔PenLocus contributors | AGPL-3.0-only
 # See NOTICE for the attribution requirement under section 7(b).
 """Validate project items and discard untrusted previews without a UI."""
-from .core import PaperInkError
+import copy
+
+from .core import PaperInkError, digest_obj, is_spacing
 
 
 def positive_id(value):
@@ -30,12 +32,63 @@ def validate_loaded_item(item, keys):
     return number
 
 
+def has_locked_layout(item):
+    """Only a genuinely empty record may be planned for the first time."""
+    if not item.locked:
+        return False
+    if item.layout_state == "unplanned" and item.layout is None and item.layout_sha256 == "":
+        return False
+    if (item.layout_state not in ("valid", "missing", "overflow")
+            or not isinstance(item.layout, dict) or item.layout.get("state") != item.layout_state
+            or not isinstance(item.layout_sha256, str) or digest_obj(item.layout) != item.layout_sha256):
+        raise PaperInkError(f"{item.id} 的锁定笔迹无法验证，请使用原工程或备份")
+    return True
+
+
+def restore_locked(doc, item, original, lines=None):
+    """Verify exact output before using a historic spacing or correction rule."""
+    if not item.locked or not original or not has_locked_layout(original):
+        return False
+    declared = item.simulation.get("draft_version")
+    drafts = (declared,) if declared else (1, 2, 3)
+    if not item.simulation.get("correct"):
+        drafts = (None,)
+    versions = (item.layout_version,)
+    if item.layout_version is None and any(is_spacing(c) and c not in " \t\r\n" for c in item.text):
+        versions = (None, 1)
+    for version in versions:
+        trial = copy.copy(item)
+        trial.layout_version = version
+        for draft in drafts:
+            rows = [] if lines is not None else None
+            data = doc._layout(trial, lines=rows, legacy=draft == 1, em_center=draft == 2)
+            if data != original.layout or digest_obj(data) != original.layout_sha256:
+                continue
+            if draft is not None:
+                item.simulation["draft_version"] = draft
+            item.layout_version = version
+            item.layout, item.layout_state = data, data["state"]
+            item.layout_sha256 = original.layout_sha256
+            if lines is not None:
+                lines.extend(rows)
+            return True
+    raise PaperInkError(f"{item.id} 的锁定笔迹无法验证，请使用原工程或备份")
+
+
+def verify_locked_items(doc):
+    for page in range(1, doc.page_count + 1):
+        for item in doc.fills(page):
+            if not item.locked or restore_locked(doc, item, item):
+                continue
+            if item.simulation.get("correct"):
+                item.simulation.setdefault("draft_version", 3)
+
+
 def prepare_project(doc, *, keep_preview=False):
     """Only the desktop may retain untrusted display data for its first frame."""
     for page in range(1, doc.page_count + 1):
         for item in doc.fills(page):
             validate_loaded_item(item, doc.catalog.fonts)
             validate_region(item, doc.page_sizes_mm[page-1])
-            verified = item.locked and item.simulation.get("correct") and item.layout_state == "valid"
-            if not keep_preview and not verified:
+            if not keep_preview and not item.locked:
                 item.layout, item.layout_sha256, item.layout_state = None, "", "unplanned"
