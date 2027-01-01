@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import gzip
 import hashlib
 import json
@@ -134,35 +135,98 @@ def _project_lock(path):
         os.close(fd)
 
 
-def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None) -> None:
+def _cleanup_reason(exc):
+    code = errno.errorcode.get(getattr(exc, "errno", None))
+    detail = getattr(exc, "strerror", None)
+    detail = detail.strip() if isinstance(detail, str) else ""
+    if detail and not any(sep in detail for sep in ("/", "\\")) and not re.search(r"[A-Za-z]:", detail):
+        detail = "".join(ch for ch in detail if ord(ch) >= 32)[:160]
+        reason = f"暂存文件清理失败：{detail}"
+    else:
+        reason = "暂存文件清理失败"
+    if code:
+        reason += f"（{code}）"
+    return reason
+
+
+def _cleanup_warning(path, temp, exc=None, *, reason=None):
+    if reason is None:
+        reason = _cleanup_reason(exc)
+    return {"kind": "cleanup", "target": path.name, "staging": temp.name, "reason": reason}
+
+
+_CREATE_ONLY_RENAME = os.name == "nt"
+
+
+def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None, warnings=None) -> list:
     path = path.absolute() if create_only else path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     temp = Path(handle.name)
+    cleanup_warnings = []
+    owns_temp = True
+    pending_error = None
+    temp_identity = None
+
+    def record(warning):
+        cleanup_warnings.append(warning)
+        if warnings is not None:
+            warnings.append(dict(warning))
+        if pending_error is not None:
+            try:
+                pending_error.cleanup_warnings = [dict(item) for item in cleanup_warnings]
+            except Exception:
+                pass
+
     try:
-        with handle:
-            written = handle.write(data)
-            if written != len(data):
-                raise OSError("写入长度不足，未发布不完整文件")
-            handle.flush()
-            os.fsync(handle.fileno())
-        if temp.stat().st_size != len(data):
-            raise OSError("暂存文件长度不符，未发布不完整文件")
-        if expected_digest is not None:
-            # Serialize cooperating writers and check *after* staging the new bytes.
-            with _project_lock(path):
-                if not path.is_file() or digest_bytes(path.read_bytes()) != expected_digest:
-                    raise PaperInkError("工程文件已在外部更改，请另存为")
+        try:
+            with handle:
+                temp_identity = os.fstat(handle.fileno())
+                written = handle.write(data)
+                if written != len(data):
+                    raise OSError("写入长度不足，未发布不完整文件")
+                handle.flush()
+                os.fsync(handle.fileno())
+            if temp.stat().st_size != len(data):
+                raise OSError("暂存文件长度不符，未发布不完整文件")
+            if expected_digest is not None:
+                # Serialize cooperating writers and check *after* staging the new bytes.
+                with _project_lock(path):
+                    if not path.is_file() or digest_bytes(path.read_bytes()) != expected_digest:
+                        raise PaperInkError("工程文件已在外部更改，请另存为")
+                    os.replace(temp, path)
+                    owns_temp = False
+            elif not create_only:
                 os.replace(temp, path)
-        elif not create_only:
-            os.replace(temp, path)
-        elif os.name == "nt":
-            # Windows rename fails if another writer has claimed the destination.
-            os.rename(temp, path)
-        else:
-            os.link(temp, path)
+                owns_temp = False
+            elif _CREATE_ONLY_RENAME:
+                # Windows rename fails if another writer has claimed the destination.
+                os.rename(temp, path)
+                owns_temp = False
+            else:
+                # link publishes a second name; temp still belongs to this writer.
+                os.link(temp, path)
+        except BaseException as exc:
+            pending_error = exc
+            raise
     finally:
-        temp.unlink(missing_ok=True)
+        if owns_temp:
+            try:
+                current = os.lstat(temp)
+            except FileNotFoundError:
+                current = None
+            except Exception as exc:
+                record(_cleanup_warning(path, temp, reason="无法检查暂存文件，未删除：" + _cleanup_reason(exc)))
+                current = None
+            if current is not None:
+                if temp_identity is None or not os.path.samestat(temp_identity, current):
+                    record(_cleanup_warning(path, temp, reason="暂存文件名已被其他文件占用，未删除非本次写入的文件"))
+                else:
+                    try:
+                        temp.unlink(missing_ok=True)
+                    except Exception as exc:
+                        record(_cleanup_warning(path, temp, exc))
+    return cleanup_warnings
 
 
 @dataclass(frozen=True)

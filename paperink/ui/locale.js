@@ -587,6 +587,7 @@ const localeUI=(()=>{
 };
  const patterns=[
   [/^已保存 (\d+) 个文件(.*?)，(.+) 写入失败。请重新校对未保存的页面$/, 'Saved $1 file(s) $2. Could not write $3. Review the unsaved pages again.'],
+  [/^已保存 (\d+) 个文件(.*?)，(.+) 写入失败，另有 (\d+) 条暂存清理警告。请重新校对未保存的页面$/, 'Saved $1 file(s) $2. Could not write $3. $4 temporary-file cleanup warning(s). Review the unsaved pages again.'],
   [/^工程填写块排版版本无效$/, 'Unsupported text layout version.'],
   [/^(.+) 的锁定笔迹无法验证，请使用原工程或备份$/, 'Cannot verify locked strokes for $1. Use the original project or a backup.'],
   [/^工程未保存，未删除新建的底稿副本：(.+)$/, 'Project not saved. The new PDF copy was left in place: $1'],
@@ -606,7 +607,7 @@ const localeUI=(()=>{
   [/^第 (\d+) 段第 (\d+) 字$/,'Paragraph $1, character $2'],
   [/^已复制 (\d+) 项 · Ctrl V 粘贴$/,'Copied $1 · Ctrl + V to paste'],
   [/^已导入 (\d+) 道绘迹，可拖动调整位置$/,'Imported $1 strokes. Drag to reposition.'],
-  [/^已导入 (.+)$/,'Imported $1'],[/^已保存 · (.+) · 未发送至设备$/,'Saved $1 locally. Nothing was sent to the device.'],
+  [/^已导入 (.+)$/,'Imported $1'],[/^已保存 · (\d+) 个文件 · (\d+) 条暂存清理警告 · 未发送至设备$/,'Saved $1 file(s) locally. $2 temporary-file cleanup warning(s). Nothing was sent to the device.'],[/^已保存 · (.+) · (\d+) 条暂存清理警告 · 未发送至设备$/,'Saved $1 locally. $2 temporary-file cleanup warning(s). Nothing was sent to the device.'],[/^已保存 · (.+) · 未发送至设备$/,'Saved $1 locally. Nothing was sent to the device.'],
   [/^(?:工程已保存|已导出) · (.+)$/,'Saved $1'],[/^(?:字体缺字|缺字) · (.+)$/,'Missing: $1'],
   [/^(\d+) 个本地字体文件无法读取，已跳过$/,'Skipped $1 unreadable font files.'],
   [/^第 (\d+) 行不是支持的直线指令.*$/,'Line $1 is unsupported. Use G0/G1 in mm and separate Z moves.'],

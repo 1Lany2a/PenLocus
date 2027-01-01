@@ -533,12 +533,15 @@ def reviewed_job(doc, page):
 class ExportWriteError(PaperInkError):
     """Carry the complete receipt when publishing reviewed G-code stops early."""
 
-    def __init__(self, published, failed, not_attempted):
+    def __init__(self, published, failed, not_attempted, warnings=None):
         self.published = [dict(item) for item in published]
         self.failed = [dict(item) for item in failed]
         self.not_attempted = list(not_attempted)
+        self.warnings = [dict(item) for item in (warnings or [])]
         self.receipt = dict(published=self.published, failed=self.failed,
                             not_attempted=self.not_attempted)
+        if self.warnings:
+            self.receipt["warnings"] = self.warnings
         published_names = "、".join(item["name"] for item in self.published[:3])
         if len(self.published) > 3:
             published_names += "…"
@@ -549,7 +552,8 @@ class ExportWriteError(PaperInkError):
         else:
             summary = "未发布任何文件"
         pending = f"，另有 {len(self.not_attempted)} 个文件未尝试" if self.not_attempted else ""
-        super().__init__(f"{summary}，{failure} 写入失败：{reason}{pending}。请检查后重新校对未保存的页面")
+        warning_note = f"，另有 {len(self.warnings)} 条清理警告" if self.warnings else ""
+        super().__init__(f"{summary}，{failure} 写入失败：{reason}{pending}{warning_note}。请检查后重新校对未保存的页面")
 
 
 def _write_failure_reason(exc):
@@ -613,17 +617,22 @@ class Workspace:
             payloads = [ink_pdf_bytes(doc, n) for n in numbers]
         if machine:
             published = []
+            warnings = []
             for index, (target, job) in enumerate(zip(targets, jobs, strict=True)):
                 try:
-                    write_grbl_job(job, target)
+                    write_grbl_job(job, target, warnings=warnings)
                 except (OSError, PaperInkError) as exc:
                     failed = [dict(name=target.name, error=_write_failure_reason(exc))]
                     raise ExportWriteError(published, failed,
-                                           [path.name for path in targets[index+1:]]) from exc
+                                           [path.name for path in targets[index+1:]], warnings=warnings) from exc
                 published.append(dict(name=target.name, sha256=job["sha256"]))
             if not split:
-                return dict(output=base.name, published=published)
-            return dict(pages=numbers, outputs=[item["name"] for item in published], published=published)
+                result = dict(output=base.name, published=published)
+            else:
+                result = dict(pages=numbers, outputs=[item["name"] for item in published], published=published)
+            if warnings:
+                result["warnings"] = warnings
+            return result
         for target, data in zip(targets, payloads, strict=True):
             with target.open("xb") as stream:
                 stream.write(data)

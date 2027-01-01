@@ -15,7 +15,7 @@ $cli = Join-Path $PWD 'penlocus-cli.exe'
 
 按顺序检查 UTF-8 JSON 的 ok 和 result，命令失败后先处理错误。用 `--help` 查看参数。工具名和参数的下划线换成连字符，必填的输入文件直接写在子命令后，check-glyphs 和 list-fonts 的工程用 --project 指定。用 --no-random-handwriting 关闭随机手写。CLI 渲染时必须给出新的 PNG 文件名。
 
-G-code 导出成功保留 `output` 或 `pages`/`outputs`，并返回 `published`（每项含 `name`、`sha256`）。部分页已写出后失败仍返回非零退出码和 `ok: false`，同时给出 `published`、`failed`（每项含 `name`、`error`）与 `not_attempted`。不要删除已发布的成功文件或重试覆盖外部占用文件；处理失败原因后重新校对，再用新文件名导出。
+G-code 导出成功保留 `output` 或 `pages`/`outputs`，并返回 `published`（每项含 `name`、`sha256`）；若有暂存清理警告，还返回 `warnings`（每项含 `kind: cleanup`、`page`、`target`、暂存基名 `staging` 和脱敏原因 `reason`）。部分页已写出后失败仍返回非零退出码和 `ok: false`，同时给出 `published`、`failed`（每项含 `name`、`error`）与 `not_attempted`，之前或本次的清理警告仍放在 `warnings`。不要删除已发布的成功文件或重试覆盖外部占用文件；处理失败原因后重新校对，再用新文件名导出。
 
 ## 纸张与排版
 

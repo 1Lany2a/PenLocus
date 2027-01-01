@@ -26,7 +26,7 @@ def failure_details(exc):
     receipt = getattr(exc, "receipt", None)
     if not isinstance(receipt, dict):
         return {}
-    return {key: receipt[key] for key in ("published", "failed", "not_attempted") if key in receipt}
+    return {key: receipt[key] for key in ("published", "failed", "not_attempted", "warnings") if key in receipt}
 
 
 def encode(data):

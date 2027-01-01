@@ -269,7 +269,13 @@ def review_grbl_job(doc: Document, page: int):
     return job, payload, result
 
 
-def write_grbl_job(job: dict, destination) -> str:
+def _cleanup_warnings(job, target, items):
+    page = job.get("page_number") if isinstance(job, dict) else None
+    return [dict(kind=item.get("kind", "cleanup"), page=page, target=target.name,
+                 staging=item["staging"], reason=item["reason"]) for item in items]
+
+
+def write_grbl_job(job: dict, destination, *, warnings=None) -> str:
     """Write a brand-new ASCII .gcode file. Refuse to overwrite any existing file."""
     from pathlib import Path
     from .core import _atomic_write
@@ -279,8 +285,28 @@ def write_grbl_job(job: dict, destination) -> str:
         raise PaperInkError("请使用新的 .gcode 或 .nc 文件名")
     if target.is_symlink() or target.exists():
         raise PaperInkError("目标文件已存在；为保留旧输出，请选择新文件名")
+    raw_warnings = []
     try:
-        _atomic_write(target, payload, create_only=True)
+        _atomic_write(target, payload, create_only=True, warnings=raw_warnings)
     except FileExistsError as exc:
-        raise PaperInkError("目标文件已存在；为保留旧输出，请选择新文件名") from exc
+        cleanup = _cleanup_warnings(job, target, raw_warnings)
+        if warnings is not None:
+            warnings.extend(dict(item) for item in cleanup)
+        error = PaperInkError("目标文件已存在；为保留旧输出，请选择新文件名")
+        if cleanup:
+            error.cleanup_warnings = [dict(item) for item in cleanup]
+        raise error from exc
+    except BaseException as exc:
+        cleanup = _cleanup_warnings(job, target, raw_warnings)
+        if warnings is not None:
+            warnings.extend(dict(item) for item in cleanup)
+        if cleanup:
+            try:
+                exc.cleanup_warnings = [dict(item) for item in cleanup]
+            except Exception:
+                pass
+        raise
+    cleanup = _cleanup_warnings(job, target, raw_warnings)
+    if warnings is not None:
+        warnings.extend(dict(item) for item in cleanup)
     return str(target)

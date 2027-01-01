@@ -12,6 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from contextlib import contextmanager
 
 import pymupdf
 
@@ -30,7 +31,10 @@ real_named = core.tempfile.NamedTemporaryFile
 real_fsync = core.os.fsync
 real_rename = core.os.rename
 real_link = core.os.link
+real_unlink = Path.unlink
 state = {"temp": 0, "fsync": 0, "prompts": 0}
+cleanup_modes = ("cleanup", "cleanup_then_fail", "publish_cleanup")
+fault_temp = []
 class FaultFile:
     def __init__(self, inner):
         self.inner = inner
@@ -55,6 +59,8 @@ class FaultFile:
 def factory(*args, **kwargs):
     state["temp"] += 1
     handle = real_named(*args, **kwargs)
+    if mode in cleanup_modes and state["temp"] == 2:
+        fault_temp.append(Path(handle.name))
     return FaultFile(handle) if state["temp"] == 2 and mode in ("short", "enospc") else handle
 def fsync(fd):
     state["fsync"] += 1
@@ -66,10 +72,17 @@ def fsync(fd):
     return real_fsync(fd)
 def publish(real):
     def call(src, dst):
-        if mode == "publish" and Path(dst).name == "batch-2.gcode":
+        name = Path(dst).name
+        if mode in ("publish", "publish_cleanup") and name == "batch-2.gcode":
             raise OSError(errno.EIO, "failed publish")
+        if mode == "cleanup_then_fail" and name == "batch-3.gcode":
+            raise OSError(errno.EIO, "failed publish after cleanup warning")
         return real(src, dst)
     return call
+def unlink(path, *args, **kwargs):
+    if path in fault_temp:
+        raise OSError(errno.EIO, "simulated post-publication cleanup failure")
+    return real_unlink(path, *args, **kwargs)
 def confirm(message):
     state["prompts"] += 1
     return mode != "denied" or state["prompts"] != 2
@@ -81,11 +94,13 @@ else:
     sys.argv = ["penlocus-mcp", "--workspace", str(folder)]
     target = "paperink.mcp"
 with patch.object(core, "FONTS_DEFAULT", folder / "empty.json"), \
+        patch.object(core, "_CREATE_ONLY_RENAME", False if mode in cleanup_modes else core._CREATE_ONLY_RENAME), \
         patch.object(agent, "confirm", side_effect=confirm), \
         patch.object(core.os, "fsync", side_effect=fsync), \
         patch.object(core.tempfile, "NamedTemporaryFile", side_effect=factory), \
         patch.object(core.os, "rename", side_effect=publish(real_rename)), \
-        patch.object(core.os, "link", side_effect=publish(real_link)):
+        patch.object(core.os, "link", side_effect=publish(real_link)), \
+        patch.object(Path, "unlink", unlink):
     runpy.run_module(target, run_name="__main__")
 '''
 
@@ -140,6 +155,49 @@ class AtomicExportTests(unittest.TestCase):
         self.assertEqual([path.name for path in self.folder.glob("batch-*.gcode")], ["batch-1.gcode"])
         self.assertStagingClean()
 
+    @contextmanager
+    def link_cleanup_fault(self, *, publish_fail=(), cleanup_pages=(2,)):
+        """Exercise the POSIX link branch, using a real hard link even on Windows."""
+        state = {"temps": [], "faults": set()}
+        real_named = core.tempfile.NamedTemporaryFile
+        real_unlink = Path.unlink
+        real_link = core.os.link
+
+        def factory(*args, **kwargs):
+            handle = real_named(*args, **kwargs)
+            temp = Path(handle.name)
+            state["temps"].append(temp)
+            if len(state["temps"]) in cleanup_pages:
+                state["faults"].add(temp)
+            return handle
+
+        def unlink(path, *args, **kwargs):
+            if path in state["faults"]:
+                raise OSError(errno.EIO, "simulated post-publication cleanup failure")
+            return real_unlink(path, *args, **kwargs)
+
+        def link(src, dst):
+            if Path(dst).name in publish_fail:
+                raise OSError(errno.EIO, "simulated publish failure")
+            return real_link(src, dst)
+
+        with patch.object(core, "_CREATE_ONLY_RENAME", False), \
+                patch.object(core.tempfile, "NamedTemporaryFile", side_effect=factory), \
+                patch.object(Path, "unlink", unlink), \
+                patch.object(core.os, "link", side_effect=link):
+            yield state
+
+    def assertCleanupWarning(self, warning, state, page=2, target="batch-2.gcode"):
+        self.assertEqual(warning["kind"], "cleanup")
+        self.assertEqual(warning["page"], page)
+        self.assertEqual(warning["target"], target)
+        self.assertEqual(warning["staging"], state["temps"][page - 1].name)
+        self.assertFalse(Path(warning["staging"]).is_absolute())
+        self.assertNotIn("/", warning["staging"])
+        self.assertNotIn("\\", warning["staging"])
+        self.assertIn("simulated", warning["reason"])
+        self.assertNotIn(str(self.folder), warning["reason"])
+
     def test_success_keeps_existing_fields_and_adds_receipts(self):
         with patch("paperink.agent.confirm", return_value=True) as prompt:
             single = self.export(output="single.gcode", pages=(2,))
@@ -153,6 +211,8 @@ class AtomicExportTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in batch["published"]], batch["outputs"])
         for item in batch["published"]:
             self.assertEqual(item["sha256"], hashlib.sha256((self.folder / item["name"]).read_bytes()).hexdigest())
+        self.assertNotIn("warnings", single)
+        self.assertNotIn("warnings", batch)
 
     def test_all_pages_confirmed_before_first_publish(self):
         with patch("paperink.agent.confirm", side_effect=[True, False, True]) as prompt:
@@ -298,6 +358,172 @@ class AtomicExportTests(unittest.TestCase):
         self.assertFalse((self.folder / "batch-2.gcode").exists())
         self.assertFalse((self.folder / "batch-3.gcode").exists())
 
+    def test_post_publish_cleanup_warning_keeps_second_page_published_and_continues(self):
+        with patch("paperink.agent.confirm", return_value=True), self.link_cleanup_fault() as state:
+            result = self.export()
+        warnings = result["warnings"]
+        self.assertEqual(len(warnings), 1)
+        self.assertCleanupWarning(warnings[0], state)
+        self.assertEqual(warnings[0]["reason"], "暂存文件清理失败：simulated post-publication cleanup failure（EIO）")
+        self.assertEqual(result["pages"], [1, 2, 3])
+        self.assertEqual(result["outputs"], ["batch-1.gcode", "batch-2.gcode", "batch-3.gcode"])
+        self.assertEqual([item["name"] for item in result["published"]], result["outputs"])
+        for item in result["published"]:
+            self.assertEqual(item["sha256"], hashlib.sha256((self.folder / item["name"]).read_bytes()).hexdigest())
+        self.assertTrue(state["temps"][1].exists())
+        self.assertFalse(state["temps"][0].exists())
+        self.assertFalse(state["temps"][2].exists())
+        for value in warnings[0].values():
+            self.assertNotIn(str(self.folder), str(value))
+
+    def test_publish_failure_with_cleanup_failure_preserves_original_error_and_warning(self):
+        collected = []
+        with self.link_cleanup_fault(publish_fail=("direct.gcode",), cleanup_pages=(1,)) as state:
+            with self.assertRaises(OSError) as caught:
+                core._atomic_write(self.folder / "direct.gcode", b"G21\n",
+                                   create_only=True, warnings=collected)
+        error = caught.exception
+        self.assertEqual(error.strerror, "simulated publish failure")
+        self.assertFalse((self.folder / "direct.gcode").exists())
+        self.assertEqual(len(error.cleanup_warnings), 1)
+        self.assertEqual(collected, error.cleanup_warnings)
+        warning = collected[0]
+        self.assertEqual(warning["target"], "direct.gcode")
+        self.assertEqual(warning["staging"], state["temps"][0].name)
+        self.assertIn("simulated post-publication cleanup failure", warning["reason"])
+        self.assertTrue(state["temps"][0].exists())
+
+    def test_second_page_publish_and_cleanup_failure_keeps_failed_and_warning(self):
+        with patch("paperink.agent.confirm", return_value=True), \
+                self.link_cleanup_fault(publish_fail=("batch-2.gcode",), cleanup_pages=(2,)) as state:
+            with self.assertRaises(ExportWriteError) as caught:
+                self.export()
+        error = caught.exception
+        self.assertEqual([item["name"] for item in error.published], ["batch-1.gcode"])
+        self.assertEqual(error.failed[0]["name"], "batch-2.gcode")
+        self.assertEqual(error.not_attempted, ["batch-3.gcode"])
+        self.assertEqual(len(error.warnings), 1)
+        self.assertCleanupWarning(error.warnings[0], state)
+        self.assertEqual(error.receipt["warnings"], error.warnings)
+        self.assertIn("另有 1 条清理警告", str(error))
+        self.assertEqual([path.name for path in self.folder.glob("batch-*.gcode")], ["batch-1.gcode"])
+        self.assertTrue(state["temps"][1].exists())
+
+    def test_cleanup_warning_before_later_failure_keeps_grouping(self):
+        with patch("paperink.agent.confirm", return_value=True), \
+                self.link_cleanup_fault(publish_fail=("batch-3.gcode",), cleanup_pages=(2,)) as state:
+            with self.assertRaises(ExportWriteError) as caught:
+                self.export()
+        error = caught.exception
+        self.assertEqual([item["name"] for item in error.published], ["batch-1.gcode", "batch-2.gcode"])
+        self.assertEqual(error.published[1]["sha256"],
+                         hashlib.sha256((self.folder / "batch-2.gcode").read_bytes()).hexdigest())
+        self.assertEqual(error.failed[0]["name"], "batch-3.gcode")
+        self.assertEqual(error.not_attempted, [])
+        self.assertEqual(len(error.warnings), 1)
+        self.assertCleanupWarning(error.warnings[0], state)
+        self.assertEqual(error.receipt["warnings"], error.warnings)
+        self.assertEqual([path.name for path in self.folder.glob("batch-*.gcode")],
+                         ["batch-1.gcode", "batch-2.gcode"])
+        self.assertTrue(state["temps"][1].exists())
+
+    def test_rename_and_replace_never_unlink_recreated_temp_name(self):
+        for create_only, operation in ((True, "rename"), (False, "replace")):
+            with self.subTest(operation=operation):
+                folder = self.folder / f"safe-{operation}"
+                folder.mkdir()
+                target = folder / "target.gcode"
+                if not create_only:
+                    target.write_bytes(b"old")
+                real = getattr(core.os, operation)
+                recreated = []
+
+                def publish(src, dst):
+                    result = real(src, dst)
+                    Path(src).write_bytes(b"new owner")
+                    recreated.append(Path(src))
+                    return result
+
+                warnings = []
+                options = {"create_only": True} if create_only else {}
+                with patch.object(core, "_CREATE_ONLY_RENAME", True), \
+                        patch.object(core.os, operation, side_effect=publish):
+                    result = core._atomic_write(target, b"published", warnings=warnings, **options)
+                self.assertEqual(target.read_bytes(), b"published")
+                self.assertEqual(recreated[0].read_bytes(), b"new owner")
+                self.assertTrue(recreated[0].exists())
+                self.assertEqual(result, [])
+                self.assertEqual(warnings, [])
+
+    def test_cleanup_warning_reason_scrubs_paths(self):
+        def unlink(path, *args, **kwargs):
+            raise OSError(errno.EIO, f"cannot remove {path}")
+
+        warnings = []
+        target = self.folder / "scrubbed.gcode"
+        with patch.object(core, "_CREATE_ONLY_RENAME", False), \
+                patch.object(Path, "unlink", unlink):
+            core._atomic_write(target, b"G21\n", create_only=True, warnings=warnings)
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["reason"], "暂存文件清理失败（EIO）")
+        self.assertEqual(warnings[0]["staging"], Path(warnings[0]["staging"]).name)
+        self.assertNotIn(str(self.folder), warnings[0]["reason"])
+        self.assertTrue(target.is_file())
+
+    def test_reused_temp_name_is_not_deleted_and_warns_after_link(self):
+        real_link = core.os.link
+        reused = []
+
+        def link(src, dst):
+            result = real_link(src, dst)
+            if Path(dst).name == "batch-2.gcode":
+                Path(src).unlink()
+                Path(src).write_bytes(b"new owner")
+                reused.append(Path(src))
+            return result
+
+        with patch("paperink.agent.confirm", return_value=True), \
+                patch.object(core, "_CREATE_ONLY_RENAME", False), \
+                patch.object(core.os, "link", side_effect=link):
+            result = self.export()
+        self.assertEqual(reused[0].read_bytes(), b"new owner")
+        self.assertEqual(len(result["warnings"]), 1)
+        warning = result["warnings"][0]
+        self.assertEqual((warning["kind"], warning["page"], warning["target"]),
+                         ("cleanup", 2, "batch-2.gcode"))
+        self.assertEqual(warning["staging"], reused[0].name)
+        self.assertIn("未删除非本次写入的文件", warning["reason"])
+        self.assertEqual(result["outputs"], ["batch-1.gcode", "batch-2.gcode", "batch-3.gcode"])
+        for item in result["published"]:
+            self.assertEqual(item["sha256"], hashlib.sha256((self.folder / item["name"]).read_bytes()).hexdigest())
+
+    def test_agent_does_not_read_back_published_page(self):
+        real_link = core.os.link
+        real_read = Path.read_bytes
+        published = set()
+
+        def link(src, dst):
+            result = real_link(src, dst)
+            if Path(dst).name == "batch-2.gcode":
+                published.add(Path(dst))
+            return result
+
+        def unreadable(path):
+            if path in published:
+                raise PermissionError("verify unavailable")
+            return real_read(path)
+
+        with patch("paperink.agent.confirm", return_value=True), \
+                patch.object(core, "_CREATE_ONLY_RENAME", False), \
+                patch.object(core.os, "link", side_effect=link), \
+                patch.object(Path, "read_bytes", unreadable):
+            result = self.export()
+        self.assertEqual(result["outputs"], ["batch-1.gcode", "batch-2.gcode", "batch-3.gcode"])
+        self.assertEqual([item["name"] for item in result["published"]], result["outputs"])
+        self.assertNotIn("warnings", result)
+        for item in result["published"]:
+            self.assertEqual(item["sha256"], hashlib.sha256((self.folder / item["name"]).read_bytes()).hexdigest())
+
     def gateway_run(self, gateway, mode):
         work = self.gateway_root / f"{gateway}-{mode}"
         work.mkdir()
@@ -378,6 +604,58 @@ class AtomicExportTests(unittest.TestCase):
                     self.assertEqual(list(work.glob("*.tmp")), [])
                     self.assertEqual(list(work.glob("*.lock")), [])
         self.assertEqual(len(list(self.gateway_root.iterdir())), 14)
+
+    def test_real_cli_and_mcp_cleanup_warning_receipts(self):
+        expected = {
+            "cleanup": (["batch-1.gcode", "batch-2.gcode", "batch-3.gcode"], None, None),
+            "cleanup_then_fail": (["batch-1.gcode", "batch-2.gcode"], "batch-3.gcode", []),
+            "publish_cleanup": (["batch-1.gcode"], "batch-2.gcode", ["batch-3.gcode"]),
+        }
+        for mode in expected:
+            for gateway in ("cli", "mcp"):
+                with self.subTest(mode=mode, gateway=gateway):
+                    result, work = self.gateway_run(gateway, mode)
+                    if gateway == "cli":
+                        if mode == "cleanup":
+                            self.assertTrue(result["ok"])
+                            data = result["result"]
+                        else:
+                            self.assertFalse(result["ok"])
+                            data = result
+                    elif mode == "cleanup":
+                        self.assertFalse(result.get("isError"))
+                        data = json.loads(result["content"][0]["text"])
+                    else:
+                        self.assertTrue(result["isError"])
+                        data = json.loads(result["content"][0]["text"])
+                        self.assertEqual(data, result["structuredContent"])
+                    names, failed, pending = expected[mode]
+                    self.assertEqual([item["name"] for item in data["published"]], names)
+                    for item in data["published"]:
+                        self.assertEqual(item["sha256"],
+                                         hashlib.sha256((work / item["name"]).read_bytes()).hexdigest())
+                    self.assertEqual(sorted(path.name for path in work.glob("batch-*.gcode")), names)
+                    if failed is None:
+                        self.assertEqual(data["pages"], [1, 2, 3])
+                        self.assertEqual(data["outputs"], names)
+                        self.assertNotIn("failed", data)
+                        self.assertNotIn("not_attempted", data)
+                    else:
+                        self.assertEqual(data["failed"][0]["name"], failed)
+                        self.assertEqual(data["not_attempted"], pending)
+                        self.assertTrue(data["error"])
+                    self.assertEqual(len(data["warnings"]), 1)
+                    warning = data["warnings"][0]
+                    self.assertEqual((warning["kind"], warning["page"], warning["target"]),
+                                     ("cleanup", 2, "batch-2.gcode"))
+                    self.assertFalse(Path(warning["staging"]).is_absolute())
+                    self.assertNotIn("/", warning["staging"])
+                    self.assertNotIn("\\", warning["staging"])
+                    self.assertIn("simulated post-publication cleanup failure", warning["reason"])
+                    for value in warning.values():
+                        self.assertNotIn(str(work), str(value))
+                    self.assertTrue((work / warning["staging"]).is_file())
+        self.assertEqual(len(list(self.gateway_root.iterdir())), 6)
 
 
 if __name__ == "__main__":

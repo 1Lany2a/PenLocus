@@ -1651,10 +1651,14 @@ class PaperInkApp(CanvasViewMixin):
                     raise PaperInkError("保存前的再次核对未通过；未写出文件。")
                 if frozen["sha256"] != job["sha256"]:
                     raise PaperInkError("页面内容已变化，请关闭后重新生成校对。")
-                write_grbl_job(frozen, dest)
+                warnings = []
+                write_grbl_job(frozen, dest, warnings=warnings)
                 self.last_grbl_job = frozen
                 self.last_coordinate_export = str(dest)
-                self.set_status("已保存 GRBL 文件：%s。它用于兼容发送软件；域笔PenLocus未连接或发送至写字机。" % dest.name)
+                status = "已保存 GRBL 文件：%s。它用于兼容发送软件；域笔PenLocus未连接或发送至写字机。" % dest.name
+                if warnings:
+                    status += " 另有 %d 条暂存清理警告，请检查输出目录。" % len(warnings)
+                self.set_status(status)
                 self._close_paths_dialog()
             except Exception as exc:
                 self.error("G-code 未导出", exc)
