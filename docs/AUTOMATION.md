@@ -20,7 +20,7 @@ $cli = Join-Path $PWD 'penlocus-cli.exe'
 
 在桌面版打开 review.plx，保留同目录的 form.pdf。原点标为「待确认」。查看叠加图，按 Ctrl+K 核对建议位置。桌面端和 Agent 通过保存后的工程交接，已打开的窗口不会自动刷新。重复试验请换输出名。
 
-CLI 的标准输出为 UTF-8 JSON，成功时有 `ok` 和 `result`。调用失败返回非零退出码，参数用法错误显示帮助。命令成功只说明动作完成，`valid: false` 表示该页还有问题或没有有效文字。用 `--help` 查看命令及参数。源码运行可用 `python -m paperink.cli` 代替可执行文件。
+CLI 的标准输出为 UTF-8 JSON，成功时有 `ok` 和 `result`。调用失败返回非零退出码，参数用法错误显示帮助。命令成功只说明动作完成，`valid: false` 表示该页还有问题或没有有效文字。用 `--help` 查看命令及参数。源码运行可用 `python -m paperink.cli` 代替可执行文件。多页 G-code 已发布部分页后失败时，CLI 的失败 JSON 仍含 `error`，并增加结构化 `published`、`failed` 和 `not_attempted`；MCP 的 `isError: true` 把同一结构放在 `structuredContent`，文本内容也是该 JSON。
 
 ## 安装配套 Skill
 
@@ -74,6 +74,7 @@ python skills/penlocus/scripts/detect_penlocus.py
 - MCP 渲染时不传 output 会直接返回 PNG 图片及尺寸，传入则保存 PNG。CLI 渲染必须指定 output。红框表示缺字或溢出，十字定位原点。预览不验证表格语义或实机位置。
 - 调用 `update_block` 时可传入 `{"project":"review.plx","block_id":"fill-001","font_size_mm":7,"output":"small.plx"}`。支持字号、字间距、行距、对齐、字体键、随机笔迹及涂改参数。设置范围请查看工具定义。
 - 导出指令前先在桌面端核对实际笔轴设置并保存，检查上位机和设备方向。执行 `export_gcode` 会重新排版、生成并虚拟回放，最后由 Windows 本机用户核对原点和出码参数。无法弹窗时请在桌面端完成导出。全程不连接设备。
+- 多页 G-code 会先完成全部校对和本机确认，再逐页用受检 job 独占原子发布，不会把短写或中断的半成品留在正式 `.gcode` 名下。成功保留原有 `output`、`pages`、`outputs` 字段，并用 `published` 列出每个文件及其 `sha256`。部分失败时，`published` 的文件已经保留，`failed` 列出失败文件名和原因，`not_attempted` 列出尚未尝试的文件；外部已占用的文件不会被删除或覆盖。修正原因后重新校对并换用未占用文件名。
 
 绘迹使用整数 ID，书写区使用字符串 ID。绘迹坐标、效果参数与导入限制见[绘迹与轨迹导入](../skills/penlocus/SKILL.md#绘迹与轨迹导入)。导入 G-code 只提取落笔轨迹，导出时先写文字再绘图。
 

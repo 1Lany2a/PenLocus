@@ -6,7 +6,7 @@
 - render_page 和 render_preview 不传 output 时直接返回 PNG 与尺寸。若客户端无法显示图片，可传新的 PNG 文件名，再用受许可的图片查看工具打开。
 - list_fonts 和 check_glyphs 指定 project 可核对对应字库。list_blocks 返回块 ID。add_block 传 text、x_mm、y_mm、width_mm、height_mm。update_block 和 delete_block 按 block_id 定位。save_project 另存副本。编辑工程要传 output，导入字体直接返回 font_key。
 - validate_layout 查看每页结果。set_origin 使用页面坐标 x_mm、y_mm。export_ink_pdf、export_gcode 各处理一页。
-- 响应中 isError 为真时检查原因，不切换输入工程。成功写出 PLX 后仍需检查 valid。
+- 响应中 isError 为真时检查原因，不切换输入工程。成功写出 PLX 后仍需检查 valid。G-code 导出成功保留 `output` 或 `pages`/`outputs`，并返回 `published`（每项含 `name`、`sha256`）。部分页已发布后失败时 `isError` 为真，`structuredContent` 和文本 JSON 都含 `error`、`published`、`failed`（`name`、`error`）及 `not_attempted`；已发布文件与外部文件保留，修正后重新校对并用新文件名导出。
 
 例如在第 1 页已有一个名称栏的情况下，缩小字号可这样调用 update_block。
 

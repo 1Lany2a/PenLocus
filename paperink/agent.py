@@ -16,7 +16,7 @@ from .drawing import (MAX_ITEMS, MAX_POINTS, checked_drawings, drawing_item, era
                       read_strokes, transform_drawings)
 from .font_library import (EXTENSIONS, FontLibrary, font_directory,
                            plan_fallbacks, project_catalog, sample_strokes)
-from .machine import review_grbl_job
+from .machine import checked_gcode_bytes, review_grbl_job, write_grbl_job
 from .paper import resize_page
 from .project_io import load_document, read_project, save_document
 from .project_rules import validate_editable
@@ -503,6 +503,10 @@ def confirm(message):
 
 
 def reviewed_code(doc, page):
+    return checked_gcode_bytes(reviewed_job(doc, page))
+
+
+def reviewed_job(doc, page):
     mark = origin(doc, page)
     if not mark:
         raise PaperInkError("请先选择本页书写原点")
@@ -512,7 +516,7 @@ def reviewed_code(doc, page):
     trial.suggested_origins = doc.suggested_origins.copy()
     old = doc.calibrations.get(page)
     trial.set_calibration(page, origin_page_mm=mark["xy_mm"], bounds_mm=old.bounds_mm if old else None)
-    job, payload, _ = review_grbl_job(trial, page)
+    job, _, _ = review_grbl_job(trial, page)
     x, y = mark["xy_mm"]
     msg = (f"第 {page} 页 · {job['strokes']} 笔 · 原点 X {x} / Y {y} mm\n"
            f"纸张 {doc.page_sizes_mm[page-1][0]:g} × {doc.page_sizes_mm[page-1][1]:g} mm，"
@@ -523,7 +527,37 @@ def reviewed_code(doc, page):
            "确认此原点和设置并保存 G-code？仅生成文件，不发送到机器。\n\n" + doc.pdf_path.name)
     if not confirm(msg):
         raise PaperInkError("未获本机用户确认，未导出。可在 Windows 桌面版中打开工程核对。")
-    return payload
+    return job
+
+
+class ExportWriteError(PaperInkError):
+    """Carry the complete receipt when publishing reviewed G-code stops early."""
+
+    def __init__(self, published, failed, not_attempted):
+        self.published = [dict(item) for item in published]
+        self.failed = [dict(item) for item in failed]
+        self.not_attempted = list(not_attempted)
+        self.receipt = dict(published=self.published, failed=self.failed,
+                            not_attempted=self.not_attempted)
+        published_names = "、".join(item["name"] for item in self.published[:3])
+        if len(self.published) > 3:
+            published_names += "…"
+        reason = self.failed[0]["error"] if self.failed else "未知原因"
+        failure = self.failed[0]["name"] if self.failed else "输出文件"
+        if self.published:
+            summary = f"已发布 {len(self.published)} 个文件（{published_names}）"
+        else:
+            summary = "未发布任何文件"
+        pending = f"，另有 {len(self.not_attempted)} 个文件未尝试" if self.not_attempted else ""
+        super().__init__(f"{summary}，{failure} 写入失败：{reason}{pending}。请检查后重新校对未保存的页面")
+
+
+def _write_failure_reason(exc):
+    if isinstance(exc, PaperInkError):
+        return str(exc)[:220]
+    if isinstance(exc, OSError):
+        return "无法完成文件写入，请检查目录权限或磁盘状态"
+    return "写入失败"
 
 
 class Workspace:
@@ -574,9 +608,22 @@ class Workspace:
         if name == "export_pdf":
             payloads = list(composite_pdf_files(doc, numbers, merge=not separate).values())
         elif machine:
-            payloads = [reviewed_code(doc, n) for n in numbers]
+            jobs = [reviewed_job(doc, n) for n in numbers]
         else:
             payloads = [ink_pdf_bytes(doc, n) for n in numbers]
+        if machine:
+            published = []
+            for index, (target, job) in enumerate(zip(targets, jobs, strict=True)):
+                try:
+                    write_grbl_job(job, target)
+                except (OSError, PaperInkError) as exc:
+                    failed = [dict(name=target.name, error=_write_failure_reason(exc))]
+                    raise ExportWriteError(published, failed,
+                                           [path.name for path in targets[index+1:]]) from exc
+                published.append(dict(name=target.name, sha256=job["sha256"]))
+            if not split:
+                return dict(output=base.name, published=published)
+            return dict(pages=numbers, outputs=[item["name"] for item in published], published=published)
         for target, data in zip(targets, payloads, strict=True):
             with target.open("xb") as stream:
                 stream.write(data)
