@@ -115,13 +115,15 @@ def review_signature(state, jobs, *, batch):
 class BatchWriteError(PaperInkError):
     """Keep the full receipt even when the desktop message must be short."""
 
-    def __init__(self, paths, index):
+    def __init__(self, paths, index, warnings=None):
         self.saved = tuple(p.name for p in paths[:index])
         self.failed = paths[index].name
         self.pending = tuple(p.name for p in paths[index+1:])
+        self.warnings = [dict(item) for item in (warnings or [])]
         summary = "、".join(self.saved[:3]) + ("…" if index > 3 else "")
         detail = f"（{summary}）" if summary else ""
-        super().__init__(f"已保存 {index} 个文件{detail}，{self.failed} 写入失败。请重新校对未保存的页面")
+        warning_note = f"，另有 {len(self.warnings)} 条暂存清理警告" if self.warnings else ""
+        super().__init__(f"已保存 {index} 个文件{detail}，{self.failed} 写入失败{warning_note}。请重新校对未保存的页面")
 
 
 class Session:
@@ -137,6 +139,7 @@ class Session:
         self.review = None
         self.saved_companion = None
         self.migrated_companion = None
+        self.last_export_warnings = []
 
     def font(self, index):
         if type(index) is not int or not 0 <= index < len(self.keys):
@@ -380,6 +383,8 @@ class Session:
         doc = self.snapshot(state, selected=set(numbers))
         files, reports, jobs = {}, [], {}
         machine = op in ("batchReview", "batchGcode")
+        if machine:
+            self.last_export_warnings = []
         if op in ("mergedPdf", "fullPages"):
             files = composite_pdf_files(doc, numbers, merge=op == "mergedPdf")
         else:
@@ -414,27 +419,33 @@ class Session:
             if not folder:
                 return None
             paths = [folder / name for name in files]
+        warnings = []
         for path in paths:
             if path.exists() or path.is_symlink() or path.resolve() == doc.pdf_path:
                 raise PaperInkError(f"{path.name} 已存在，请更换保存位置")
         for index, (path, name) in enumerate(zip(paths, files)):
             try:
                 if machine:
-                    write_grbl_job(jobs[name], path)
+                    write_grbl_job(jobs[name], path, warnings=warnings)
                 else:
                     with path.open("xb") as handle:
                         handle.write(files[name])
             except (OSError, PaperInkError) as exc:
                 if machine:
                     self.review = None
+                    self.last_export_warnings = warnings
                     if len(paths) > 1:
-                        raise BatchWriteError(paths, index) from exc
+                        raise BatchWriteError(paths, index, warnings=warnings) from exc
                     if isinstance(exc, PaperInkError):
                         raise
                 raise PaperInkError(f"已保存 {index} 个文件，写入失败，请检查 {path.name}") from exc
         if machine:
             self.review = None
-        return paths[0].name if len(paths) == 1 else f"{len(paths)} 个文件"
+            self.last_export_warnings = warnings
+        result = paths[0].name if len(paths) == 1 else f"{len(paths)} 个文件"
+        if machine and warnings:
+            result += f" · {len(warnings)} 条暂存清理警告"
+        return result
 
     def fit_page(self, state):
         page = state["page"]
@@ -572,9 +583,11 @@ class Session:
         target = self.pick("gcode", f"PenLocus-{p}.gcode")
         if not target:
             return None
-        write_grbl_job(job, target)
+        warnings = []
+        write_grbl_job(job, target, warnings=warnings)
+        self.last_export_warnings = warnings
         self.review = None
-        return target.name
+        return target.name + (f" · {len(warnings)} 条暂存清理警告" if warnings else "")
 
 
 def choose(window, extension, filename=None):
