@@ -37,6 +37,15 @@ def _invalid_constant(_):
     raise PaperInkError("工程包含无效数字")
 
 
+def checked_pdf_name(name):
+    """One basename contract for reading and publishing companion references."""
+    if (not isinstance(name, str) or Path(name).suffix.lower() != ".pdf"
+            or any(c in name for c in "/\\:") or any(ord(c) < 32 for c in name)
+            or getattr(os.path, "isreserved", lambda s: False)(name)):
+        raise PaperInkError("工程的配套 PDF 文件名无效")
+    return name
+
+
 @dataclass(frozen=True)
 class ProjectSource:
     path: Path
@@ -45,12 +54,7 @@ class ProjectSource:
 
     @property
     def pdf_name(self):
-        name = self.record.get("pdf_filename")
-        if (not isinstance(name, str) or not name.lower().endswith(".pdf") or
-                any(c in name for c in "/\\:") or any(ord(c) < 32 for c in name)
-                or getattr(os.path, "isreserved", lambda s: False)(name)):
-            raise PaperInkError("工程的配套 PDF 文件名无效")
-        return name
+        return checked_pdf_name(self.record.get("pdf_filename"))
 
     @property
     def catalog_digest(self):
@@ -254,7 +258,7 @@ def project_record(doc, current_page: int = 1) -> dict:
 
 def encode_project(doc, page, pdf_name, *, compact=False):
     record = project_record(doc, page)
-    record["pdf_filename"] = pdf_name
+    record["pdf_filename"] = checked_pdf_name(pdf_name)
     text = json.dumps(record, ensure_ascii=False, indent=None if compact else 2, allow_nan=False)
     return (text if compact else text+"\n").encode("utf8")
 
@@ -273,7 +277,8 @@ def save_document(doc, project_path, pdf_path, current_page, *, create_only=Fals
     if target == doc.pdf_path:
         raise PaperInkError("工程不能保存为原稿 PDF")
     source = Path(pdf_path).absolute() if pdf_path is not None else target.with_name(doc.pdf_path.name)
-    if source.suffix.lower() != ".pdf" or source.parent.resolve() != target.parent.resolve():
+    checked_pdf_name(source.name)
+    if source.parent.resolve() != target.parent.resolve():
         raise PaperInkError("配套 PDF 必须与工程保存在同一目录")
     if source.is_symlink() or (exclusive_pdf and source.exists()):
         raise FileExistsError(source)

@@ -11,7 +11,7 @@ from paperink import core
 from paperink.agent import Workspace, edit_drawings
 from paperink.desktop import Session
 from paperink.document_model import page_objects, resources
-from paperink.project_io import load_document, read_project
+from paperink.project_io import ProjectSource, encode_project, load_document, read_project
 from paperink.machine import review_grbl_job
 
 
@@ -291,3 +291,46 @@ class ProjectIOTests(TestCase):
         bad.write_text(json.dumps(data), encoding="utf8")
         with self.assertRaisesRegex(core.PaperInkError, "建议原点"):
             self.load(bad)
+
+    def test_companion_names_have_one_read_write_contract(self):
+        doc = self.make()
+        path = self.root / "project.plx"
+        for name in (None, 42, "", ".pdf", "test.pdfx", "../paper.pdf", "a\\b.pdf", "a:b.pdf",
+                     "reference\nform.pdf", "a\0b.pdf", "c\tf.pdf", "a\x1fb.pdf"):
+            with self.subTest(name=name):
+                source = ProjectSource(path, {"pdf_filename": name}, "")
+                with self.assertRaisesRegex(core.PaperInkError, "文件名无效"):
+                    _ = source.pdf_name
+                with self.assertRaisesRegex(core.PaperInkError, "文件名无效"):
+                    encode_project(doc, 1, name)
+        for i, name in enumerate(("纸张 01.pdf", "a.b.PDF", "a-1.PdF")):
+            target = self.root / f"valid-{i}.plx"
+            doc.save_project(target, self.root/name)
+            self.assertEqual(read_project(target).pdf_name, name)
+            self.assertEqual(self.load(target).preview_paths(1), doc.preview_paths(1))
+
+    def test_invalid_companion_rejected_before_either_file_is_published(self):
+        doc = self.make()
+        target = self.save(doc, "saved")
+        before = target.read_bytes()
+        pdf = target.with_suffix(".pdf")
+        pdf_bytes = pdf.read_bytes()
+        invalid = self.root / "reference\nform.pdf"
+        if core.os.name != "nt":
+            invalid.write_bytes(pdf_bytes)
+            doc = core.Document.open_pdf(invalid, self.catalog)
+        else:
+            # Exercise the implicit source name without asking Win32 to create it.
+            doc.pdf_path = invalid
+        new = self.root / "copy.plx"
+        with patch.object(core, "_atomic_write") as writer:
+            with self.assertRaisesRegex(core.PaperInkError, "文件名无效"):
+                doc.save_project(target, expected_digest=core.digest_bytes(before))
+            with self.assertRaisesRegex(core.PaperInkError, "文件名无效"):
+                doc.save_project(new, self.root/"copy\nbad.pdf")
+            writer.assert_not_called()
+        self.assertFalse(new.exists())
+        self.assertEqual(target.read_bytes(), before)
+        self.assertEqual(pdf.read_bytes(), pdf_bytes)
+        if core.os.name != "nt":
+            self.assertEqual(invalid.read_bytes(), pdf_bytes)
