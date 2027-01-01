@@ -691,10 +691,12 @@ class Workspace:
                 if any(b.page_number != page for b in blocks):
                     raise PaperInkError("请选择同一页的书写区")
                 for block in blocks:
-                    if block.locked != args["locked"] and (block.simulation.get("correct") or
-                                                           "draft_version" in block.simulation):
+                    if block.locked == args["locked"]:
+                        continue
+                    if block.simulation.get("correct") or "draft_version" in block.simulation:
                         block.simulation["draft_version"] = 3
-                        block.layout, block.layout_sha256, block.layout_state = None, "", "unplanned"
+                    block.layout_version = None
+                    block.layout, block.layout_sha256, block.layout_state = None, "", "unplanned"
                     block.locked = args["locked"]
                 result.update(block_ids=args["block_ids"], locked=args["locked"])
             elif name == "format_selection":

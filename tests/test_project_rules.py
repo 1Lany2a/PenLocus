@@ -123,3 +123,123 @@ print(core.digest_obj(doc.preview_paths(1)), 'paperink.desktop' in sys.modules, 
             item = core.Document.blank(catalog).add_fill(1, 10, 10, 50, 20, text="一A")
             menus, skipped = plan_fallbacks(catalog, item, ["second"], True, 1, with_menus=True)
             self.assertEqual((menus, skipped, item.fallback_fonts), ([["first", "second"]], [], ["second"]))
+
+    def test_locked_record_consistency_all_readers(self):
+        with TemporaryDirectory() as tmp, patch.object(core, "FONTS_DEFAULT", Path(tmp)/"empty.json"):
+            folder = Path(tmp)
+            catalog = core.GlyphCatalog()
+            ws = Workspace(folder, folder/"fonts")
+            ws.catalog = catalog
+            for correct in (True, False):
+                doc = core.Document.blank(catalog)
+                item = doc.add_fill(1, 20, 35, 150, 60, text="一二三十一二三十", locked=True,
+                                    simulation=dict(correct=correct, rate=100, pair=100, strength=50, seed=84))
+                item.layout = doc._layout(item, legacy=True)
+                item.layout_state = "valid"
+                item.layout_sha256 = core.digest_obj(item.layout)
+                src = folder/f"old-{correct}.plx"
+                doc.save_project(src, src.with_suffix(".pdf"))
+                saved = json.loads(src.read_bytes())
+                for i, changes in enumerate([dict(layout_state="unplanned"), dict(layout_state="overflow"),
+                                             dict(layout_state="missing"), dict(layout=None),
+                                             dict(layout_state="unplanned", layout=None),
+                                             dict(layout_state="unplanned", layout_sha256=""),
+                                             dict(layout_state="unplanned", layout=None, layout_sha256=None),
+                                             dict(layout_sha256=""), dict(layout=[])]):
+                    with self.subTest(correct=correct, changes=changes):
+                        bad = folder/f"bad-{correct}-{i}.plx"
+                        saved["fills_by_page"]["1"][0] = dict(item.to_dict(), **changes)
+                        original = json.dumps(saved).encode()
+                        bad.write_bytes(original)
+                        with self.assertRaisesRegex(core.PaperInkError, "无法验证"):
+                            core.Document.load_project(bad, None, catalog)
+                        with self.assertRaisesRegex(core.PaperInkError, "无法验证"):
+                            ws.load(dict(project=bad.name))
+                        with self.assertRaisesRegex(core.PaperInkError, "无法验证"):
+                            Session(catalog, lambda *_: bad).open("open")
+                        self.assertEqual(bad.read_bytes(), original)
+
+    def test_locked_nonvalid_layout_is_checked_and_remains_blocked(self):
+        with TemporaryDirectory() as tmp, patch.object(core, "FONTS_DEFAULT", Path(tmp)/"empty.json"):
+            catalog = core.GlyphCatalog()
+            for text, state in [("一"*50, "overflow"), ("\U00020000", "missing")]:
+                doc = core.Document.blank(catalog)
+                doc.add_fill(1, 20, 35, 20, 12, text=text, locked=True)
+                path = Path(tmp)/(state+".plx")
+                doc.save_project(path, path.with_suffix(".pdf"))
+                loaded, _ = core.Document.load_project(path, None, catalog)
+                self.assertEqual(loaded.fills(1)[0].layout_state, state)
+                self.assertEqual(loaded.preview_paths(1), [])
+                raw = json.loads(path.read_bytes())
+                block = raw["fills_by_page"]["1"][0]
+                block["layout"]["state"] = "valid"
+                block["layout_sha256"] = core.digest_obj(block["layout"])
+                bad = Path(tmp)/("bad-"+path.name)
+                bad.write_text(json.dumps(raw), encoding="utf8")
+                with self.assertRaisesRegex(core.PaperInkError, "无法验证"):
+                    core.Document.load_project(bad, None, catalog)
+
+    def test_v120_visible_ideographic_space(self):
+        # The frozen block and path digest come from the 1.2.0 writer with this synthetic font.
+        fixture = json.loads(Path(__file__).with_name("v120_space.json").read_bytes())
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            face = folder/"test.json"
+            face.write_text(json.dumps(fixture["font"]), encoding="utf8")
+            catalog = core.GlyphCatalog(face)
+            doc = core.Document.blank(catalog)
+            doc.add_fill(1, 20, 35, 150, 60, text="一\u3000二", locked=True, variation_enabled=False)
+            self.assertEqual(len(doc.preview_paths(1)), 2)
+            doc.save_project(folder/"new.plx", folder/"paper.pdf")
+            record = json.loads((folder/"new.plx").read_bytes())
+            record["fills_by_page"]["1"][0] = fixture["block"]
+            src = folder/"old.plx"
+            raw = json.dumps(record).encode()
+            src.write_bytes(raw)
+            ws = Workspace(folder, folder/"fonts")
+            ws.catalog = catalog
+            ws.call("save_project", dict(project=src.name, output="agent.plx"))
+            session = Session(catalog, lambda *_: src)
+            state = dict(session.open("open"), page=1, saveAs=True)
+            block = state["pages"][0][0]
+            self.assertEqual(block["layoutVersion"], 1)
+            for cached in (False, True):
+                if cached:
+                    row = session.execute("layout", dict(state, blocks=[block]))[0]
+                    self.assertEqual(row["path"], state["initialInk"][1]["path"])
+                self.assertEqual(core.digest_obj(session.snapshot(state).preview_paths(1)), fixture["paths_sha256"])
+            session.pick = lambda *_: folder/"desktop.plx"
+            session.execute("save", state)
+            for name in ("old.plx", "agent.plx", "desktop.plx"):
+                loaded, _ = core.Document.load_project(folder/name, None, catalog)
+                self.assertEqual(core.digest_obj(loaded.preview_paths(1)), fixture["paths_sha256"])
+                self.assertEqual(loaded.fills(1)[0].layout_version, 1)
+            ws.call("set_blocks_locked", dict(project=src.name, output="edit.plx",
+                                              block_ids=["fill-001"], locked=False))
+            self.assertEqual(len(ws.load(dict(project="edit.plx"))[0].preview_paths(1)), 2)
+            self.assertEqual(src.read_bytes(), raw)
+            for version in (2, 99, True):
+                fixture["block"]["layout_version"] = version
+                bad = folder/f"version-{version}.plx"
+                bad.write_text(json.dumps(record), encoding="utf8")
+                with self.assertRaises(core.PaperInkError):
+                    core.Document.load_project(bad, None, catalog)
+
+    def test_new_fallback_cannot_change_locked_missing_text(self):
+        with TemporaryDirectory() as tmp, patch.object(core, "FONTS_DEFAULT", Path(tmp)/"empty.json"):
+            catalog = core.GlyphCatalog()
+            doc = core.Document.blank(catalog)
+            doc.add_fill(1, 20, 30, 70, 20, text="一Z", locked=True)
+            src = Path(tmp)/"missing.plx"
+            doc.save_project(src, src.with_suffix(".pdf"))
+            glyph = dict(id="Z", advance_mm=4, strokes=[[[1, 1], [3, 4]]])
+            catalog.fonts["extra"] = catalog._load_font("extra", dict(name="Extra", variants={"Z": [glyph]}))
+            session = Session(catalog, lambda *_: src)
+            state = dict(session.open("open"), page=1, fontPolicy=dict(auto=True, limit=3))
+            block = state["pages"][0][0]
+            self.assertEqual(session.snapshot(state).preview_paths(1), [])
+            row = session.execute("layout", dict(state, blocks=[block]))[0]
+            self.assertEqual((row["missing"], row["fallbacks"]), (["Z"], []))
+            self.assertEqual(session.snapshot(state).preview_paths(1), [])
+            block["locked"] = False
+            self.assertEqual(len(session.snapshot(state).preview_paths(1)), 2)

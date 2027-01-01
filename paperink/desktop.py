@@ -112,6 +112,18 @@ def review_signature(state, jobs, *, batch):
     return batch, digest_obj(state), tuple((job["page_number"], job["sha256"]) for job in jobs)
 
 
+class BatchWriteError(PaperInkError):
+    """Keep the full receipt even when the desktop message must be short."""
+
+    def __init__(self, paths, index):
+        self.saved = tuple(p.name for p in paths[:index])
+        self.failed = paths[index].name
+        self.pending = tuple(p.name for p in paths[index+1:])
+        summary = "、".join(self.saved[:3]) + ("…" if index > 3 else "")
+        detail = f"（{summary}）" if summary else ""
+        super().__init__(f"已保存 {index} 个文件{detail}，{self.failed} 写入失败。请重新校对未保存的页面")
+
+
 class Session:
     """All PDF and glyph operations run in one worker. Never trust browser paths or strokes."""
 
@@ -133,6 +145,7 @@ class Session:
         number = validate_loaded_item(item, keys)
         strengths = [getattr(item, k) for k in VARIATION_STRENGTH_FIELDS]
         return dict(id=number, locked=item.locked, text=item.text, x=item.x_mm, y=item.y_mm,
+                    **({"layoutVersion": item.layout_version} if item.layout_version else {}),
                     w=item.width_mm, h=item.height_mm, size=item.font_size_mm, gap=item.letter_spacing_mm,
                     line=item.line_height_mm, align=REVERSE[item.align], font=keys.index(item.font_key),
                     random=item.variation_enabled, power=round(sum(strengths) / len(strengths), 2),
@@ -223,6 +236,9 @@ class Session:
         if (type(auto) is not bool or type(limit) is not int or not 1 <= limit <= 8
                 or not isinstance(preferred, list) or len(preferred) > 8):
             raise PaperInkError("补充字体列表无效")
+        # Once locked, even an explicitly empty chain is part of the saved layout.
+        if item.locked and "fallbacks" in block:
+            auto = False
         priority = [self.font(i) for i in preferred]
         catalog = self.doc.catalog
         menus, skipped = plan_fallbacks(catalog, item, priority, auto, limit, with_menus=with_menus)
@@ -245,6 +261,8 @@ class Session:
                       runs=translate(b.get("runs", {}), "font", self.font),
                       paragraphs=translate(b.get("paras", {}), "align", ALIGN.__getitem__),
                       **dict(zip(VARIATION_STRENGTH_FIELDS, strengths)))
+        if values["locked"] and "layoutVersion" in b:
+            values["layout_version"] = b["layoutVersion"]
         item = FillItem.from_dict(values)
         validate_region(item, size or self.doc.page_sizes_mm[p - 1])
         for style in item.runs.values():
@@ -400,7 +418,13 @@ class Session:
                 else:
                     with path.open("xb") as handle:
                         handle.write(files[name])
-            except OSError as exc:
+            except (OSError, PaperInkError) as exc:
+                if machine:
+                    self.review = None
+                    if len(paths) > 1:
+                        raise BatchWriteError(paths, index) from exc
+                    if isinstance(exc, PaperInkError):
+                        raise
                 raise PaperInkError(f"已保存 {index} 个文件，写入失败，请检查 {path.name}") from exc
         if machine:
             self.review = None

@@ -597,6 +597,8 @@ const localeUI=(()=>{
   "选择书写完成后是否抬笔返回起点。": "Raise the pen and return to the starting position after writing."
 };
  const patterns=[
+  [/^已保存 (\d+) 个文件(.*?)，(.+) 写入失败。请重新校对未保存的页面$/, 'Saved $1 file(s) $2. Could not write $3. Review the unsaved pages again.'],
+  [/^工程填写块排版版本无效$/, 'Unsupported text layout version.'],
   [/^(.+) 的锁定笔迹无法验证，请使用原工程或备份$/, 'Cannot verify locked strokes for $1. Use the original project or a backup.'],
   [/^工程未保存，未删除新建的底稿副本：(.+)$/, 'Project not saved. The new PDF copy was left in place: $1'],
   [/^第 (\d+) 页表单缺少可靠外观，请先将底稿另存为静态 PDF$/,'Unreliable form appearance on page $1. Save as a static PDF first.'],

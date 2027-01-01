@@ -149,10 +149,11 @@ function toggleLock(){
  function commit(){
   record();stopEdit();
   for(const item of items){
-   if(chains.has(item))rememberFallbacks(item,chains.get(item));
+   if(chains.has(item))item.fallbacks=chains.get(item).slice();
    // Explicit unlock and re-lock use the current draft, even before the first save.
    if(!item.kind&&!!item.locked!==lock&&(item.simulation?.correct||item.simulation?.draft_version))
     item.simulation={...item.simulation,draft_version:3};
+   if(!lock)delete item.layoutVersion;
    item.locked=lock
   }
   inspect();paint();sync()
@@ -287,7 +288,7 @@ function duplicate(items=group(),at=null){
  if(Math.max(...items.map(b=>b.x+b.w))-x>pw()+.001||Math.max(...items.map(b=>b.y+b.h))-y>ph()+.001){
   toast('选区比目标页面大，请调整纸张大小');return
  }
- let pasted=structuredClone(items).map(b=>({...b,id:++seq,locked:false}));
+ let pasted=structuredClone(items).map(({layoutVersion,...b})=>({...b,id:++seq,locked:false}));
  record();shiftBlocks(pasted,pasted,at?at.x-x:4,at?at.y-y:7);
  pages[page].push(...pasted);select(pasted[0].id,pasted.slice(1).map(b=>b.id));animateNewCards(pasted)
 }
