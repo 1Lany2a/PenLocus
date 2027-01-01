@@ -22,7 +22,7 @@ from .font_library import (EXTENSIONS, FontLibrary, font_directory,
                            plan_fallbacks, project_catalog, sample)
 from .machine import review_grbl_job, write_grbl_job
 from .paper import paper_box, resize_page
-from .project_io import load_document, read_project
+from .project_io import is_legacy_pdf_name, load_document, read_project
 from .project_rules import positive_id, validate_editable, validate_loaded_item, validate_region
 from .preview import export_ink_pdf, composite_pdf_files, ink_pdf_bytes
 
@@ -135,6 +135,8 @@ class Session:
         self.version = 0
         self.doc = None
         self.review = None
+        self.saved_companion = None
+        self.migrated_companion = None
 
     def font(self, index):
         if type(index) is not int or not 0 <= index < len(self.keys):
@@ -343,26 +345,30 @@ class Session:
         if not new_file:
             if not current.is_file() or digest_bytes(current.read_bytes()) != self.project_digest:
                 raise PaperInkError("工程文件已在外部更改，请另存为")
+        old_pdf = doc.pdf_path
         pdf = None
+        legacy_companion = is_legacy_pdf_name(doc.pdf_path.name)
         if (self.blank or doc.pdf_path.parent != dest.parent or not doc.pdf_path.is_file()
                 or digest_bytes(doc.pdf_path.read_bytes()) != doc.pdf_sha256):
-            pdf = dest.with_suffix(".pdf")
-            index = 1
-            while pdf == doc.pdf_path or os.path.lexists(pdf):
-                suffix = ".source.pdf" if index == 1 else f".source-{index}.pdf"
-                pdf = dest.with_suffix(suffix)
-                index += 1
+            if not legacy_companion:
+                pdf = dest.with_suffix(".pdf")
+                index = 1
+                while pdf == doc.pdf_path or os.path.lexists(pdf):
+                    suffix = ".source.pdf" if index == 1 else f".source-{index}.pdf"
+                    pdf = dest.with_suffix(suffix)
+                    index += 1
         try:
             saved_digest = doc.save_project(dest, pdf, current_page=p, create_only=new_file,
                                             expected_digest=None if new_file else self.project_digest)
         except FileExistsError as exc:
             raise PaperInkError("文件名已被占用，请重新保存") from exc
-        if pdf:
+        if doc.pdf_path != old_pdf:
             self.blank = False
-            self.doc.pdf_path = pdf
+        self.doc.pdf_path = doc.pdf_path
         self.project = dest
         self.project_digest = self.doc.project_digest = saved_digest
-        self.saved_companion = pdf.name if pdf else None
+        self.saved_companion = doc.pdf_path.name if doc.pdf_path != old_pdf else None
+        self.migrated_companion = old_pdf.name if doc.pdf_path != old_pdf and is_legacy_pdf_name(old_pdf.name) else None
         return dest.name
 
     def export_pages(self, op, state):
@@ -543,7 +549,10 @@ class Session:
             # Persist the same effective choices in the live editor as in the saved file.
             chains = {int(item.id[5:]): [self.keys.index(k) for k in item.fallback_fonts]
                       for page in range(1, doc.page_count + 1) for item in doc.fills(page)}
-            return dict(name=name, fallbacks=chains, companion=self.saved_companion)
+            result = dict(name=name, fallbacks=chains, companion=self.saved_companion)
+            if self.migrated_companion:
+                result["migratedCompanion"] = self.migrated_companion
+            return result
         if op == "pdf":
             target = self.pick("pdf", f"PenLocus-{p}.pdf")
             if target:

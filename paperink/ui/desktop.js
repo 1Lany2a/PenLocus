@@ -131,7 +131,10 @@ function save(saveAs=false){
    }
    saved=serialize()
   }else saved=snapshot;
-  sync();toast('工程已保存 · '+result.name+(result.companion?' · '+result.companion:''))
+  sync();
+  toast(result.migratedCompanion
+    ?'工程已保存 · '+result.name+' · 已将旧配套 PDF '+result.migratedCompanion+' 另存为 '+result.companion+'（原底稿保留）'
+    :'工程已保存 · '+result.name+(result.companion?' · '+result.companion:''))
  })
 }
 

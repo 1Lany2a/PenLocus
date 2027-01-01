@@ -134,7 +134,7 @@ def _project_lock(path):
         os.close(fd)
 
 
-def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None) -> None:
+def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None, pre_publish=None) -> None:
     path = path.absolute() if create_only or expected_digest is not None else path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
@@ -148,19 +148,31 @@ def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest
             os.fsync(handle.fileno())
         if temp.stat().st_size != len(data):
             raise OSError("暂存文件长度不符，未发布不完整文件")
-        if expected_digest is not None:
-            # Serialize cooperating writers and check *after* staging the new bytes.
-            with _project_lock(path):
+
+        def publish():
+            if create_only and (path.is_symlink() or path.exists()):
+                raise FileExistsError(path)
+            if expected_digest is not None:
                 if path.is_symlink() or not path.is_file() or digest_bytes(path.read_bytes()) != expected_digest:
                     raise PaperInkError("工程文件已在外部更改，请另存为")
+            if pre_publish is not None:
+                pre_publish()
+            if create_only:
+                if os.name == "nt":
+                    # Windows rename fails if another writer has claimed the destination.
+                    os.rename(temp, path)
+                else:
+                    os.link(temp, path)
+            else:
                 os.replace(temp, path)
-        elif not create_only:
-            os.replace(temp, path)
-        elif os.name == "nt":
-            # Windows rename fails if another writer has claimed the destination.
-            os.rename(temp, path)
+
+        if expected_digest is not None or pre_publish is not None:
+            # Stage first, then serialize cooperating writers and check *inside*
+            # the same critical section that publishes the bytes.
+            with _project_lock(path):
+                publish()
         else:
-            os.link(temp, path)
+            publish()
     finally:
         temp.unlink(missing_ok=True)
 

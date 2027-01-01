@@ -37,13 +37,52 @@ def _invalid_constant(_):
     raise PaperInkError("工程包含无效数字")
 
 
-def checked_pdf_name(name):
-    """One basename contract for reading and publishing companion references."""
-    if (not isinstance(name, str) or Path(name).suffix.lower() != ".pdf"
+def _checked_pdf_basename(name, *, legacy):
+    if (not isinstance(name, str) or not name
             or any(c in name for c in "/\\:") or any(ord(c) < 32 for c in name)
             or getattr(os.path, "isreserved", lambda s: False)(name)):
         raise PaperInkError("工程的配套 PDF 文件名无效")
+    if name.startswith("."):
+        if not legacy or not name.lower().endswith(".pdf"):
+            raise PaperInkError("工程的配套 PDF 文件名无效")
+        return name
+    if Path(name).suffix.lower() != ".pdf":
+        raise PaperInkError("工程的配套 PDF 文件名无效")
     return name
+
+
+def checked_pdf_name(name):
+    """New companion references use one visible basename ending in .pdf."""
+    return _checked_pdf_basename(name, legacy=False)
+
+
+def legacy_pdf_name(name):
+    """Read-only compatibility for verified historic hidden basenames."""
+    return _checked_pdf_basename(name, legacy=True)
+
+
+def is_legacy_pdf_name(name):
+    try:
+        legacy_pdf_name(name)
+    except PaperInkError:
+        return False
+    return name.startswith(".")
+
+
+def _fresh_companion(target, reserved=None):
+    """Pick an unused visible companion name; exclusive creation still arbitrates races."""
+    candidate = target.with_suffix(".pdf")
+    index = 1
+    while (reserved is not None and candidate == reserved) or os.path.lexists(candidate):
+        suffix = ".source.pdf" if index == 1 else f".source-{index}.pdf"
+        candidate = target.with_suffix(suffix)
+        index += 1
+    checked_pdf_name(candidate.name)
+    return candidate
+
+
+class _CompanionChanged(PaperInkError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -54,7 +93,7 @@ class ProjectSource:
 
     @property
     def pdf_name(self):
-        return checked_pdf_name(self.record.get("pdf_filename"))
+        return legacy_pdf_name(self.record.get("pdf_filename"))
 
     @property
     def catalog_digest(self):
@@ -277,6 +316,10 @@ def save_document(doc, project_path, pdf_path, current_page, *, create_only=Fals
     if target == doc.pdf_path:
         raise PaperInkError("工程不能保存为原稿 PDF")
     source = Path(pdf_path).absolute() if pdf_path is not None else target.with_name(doc.pdf_path.name)
+    old_companion = doc.pdf_path
+    migrated = pdf_path is None and is_legacy_pdf_name(source.name)
+    if migrated:
+        source = _fresh_companion(target, reserved=old_companion if old_companion.parent == target.parent else None)
     checked_pdf_name(source.name)
     if source.parent.resolve() != target.parent.resolve():
         raise PaperInkError("配套 PDF 必须与工程保存在同一目录")
@@ -285,7 +328,7 @@ def save_document(doc, project_path, pdf_path, current_page, *, create_only=Fals
     if not exclusive_pdf and pdf_path is not None and (source == doc.pdf_path or
             (source.exists() and doc.pdf_path.exists() and source.samefile(doc.pdf_path))):
         raise PaperInkError("新副本必须和只读底稿分开")
-    create_pdf = not source.exists()
+    create_pdf = migrated or not source.exists()
     if not create_pdf and (not source.is_file() or digest_bytes(source.read_bytes()) != doc.pdf_sha256):
         raise PaperInkError("目标 PDF 已存在且内容不同，未覆盖")
     encoded = encode_project(doc, current_page, source.name, compact=compact)
@@ -293,11 +336,21 @@ def save_document(doc, project_path, pdf_path, current_page, *, create_only=Fals
         raise PaperInkError("工程超过 160 MB，请拆分")
     if create_pdf:
         _atomic_write(source, doc._source_bytes, create_only=True)
+
+    def verify_companion():
+        if source.is_symlink() or not source.is_file():
+            raise _CompanionChanged("配套 PDF 在保存完成前已失效，工程未保存；请另存为新工程并保留现有文件")
+        if digest_bytes(source.read_bytes()) != doc.pdf_sha256:
+            raise _CompanionChanged("配套 PDF 在保存完成前已发生变化，工程未保存；请另存为新工程并保留外部文件")
+
     try:
         _atomic_write(target, encoded, create_only=create_only,
-                      expected_digest=None if create_only else expected_digest)
+                      expected_digest=None if create_only else expected_digest, pre_publish=verify_companion)
+    except _CompanionChanged:
+        raise
     except (OSError, PaperInkError) as exc:
         if create_pdf:
             raise PaperInkError(f"工程未保存，未删除新建的底稿副本：{source.name}") from exc
         raise
+    doc.pdf_path = source
     return digest_bytes(encoded)

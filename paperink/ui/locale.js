@@ -35,6 +35,8 @@ const localeUI=(()=>{
   "配套 PDF 必须与工程保存在同一目录":"Save the companion PDF beside the project.",
   "文件名已被占用，请重新保存":"Another file took this name. Please save again.",
   "工程正在保存或目录不可写，请稍后重试":"Project is busy or the folder is read-only. Try again later.",
+  "配套 PDF 在保存完成前已失效，工程未保存；请另存为新工程并保留现有文件":"The companion PDF became unavailable before saving finished. The project was not saved; save a new copy and keep the existing files.",
+  "配套 PDF 在保存完成前已发生变化，工程未保存；请另存为新工程并保留外部文件":"The companion PDF changed before saving finished. The project was not saved; save a new copy and keep the external file.",
   "工程文件已在外部更改，请另存为":"File changed outside PenLocus. Use Save as.",
   "缩放后笔迹超出范围，请调整纸张大小":"Ink would overflow. Choose another size.",
   "缩放将改变文字布局，已保留原尺寸":"Text would reflow. Original size retained.",
@@ -598,6 +600,7 @@ const localeUI=(()=>{
 };
  const patterns=[
   [/^工程的配套 PDF 文件名无效$/, 'Invalid companion PDF filename.'],
+  [/^工程已保存 · (.+) · 已将旧配套 PDF (.+) 另存为 (.+)（原底稿保留）$/, 'Project saved as $1. Old companion PDF $2 was copied to $3; the original was kept.'],
   [/^已保存 (\d+) 个文件(.*?)，(.+) 写入失败。请重新校对未保存的页面$/, 'Saved $1 file(s) $2. Could not write $3. Review the unsaved pages again.'],
   [/^工程填写块排版版本无效$/, 'Unsupported text layout version.'],
   [/^(.+) 的锁定笔迹无法验证，请使用原工程或备份$/, 'Cannot verify locked strokes for $1. Use the original project or a backup.'],

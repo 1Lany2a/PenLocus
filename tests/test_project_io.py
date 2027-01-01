@@ -292,15 +292,21 @@ class ProjectIOTests(TestCase):
         with self.assertRaisesRegex(core.PaperInkError, "建议原点"):
             self.load(bad)
 
-    def test_companion_names_have_one_read_write_contract(self):
+    def test_companion_names_separate_legacy_reads_from_new_writes(self):
         doc = self.make()
         path = self.root / "project.plx"
-        for name in (None, 42, "", ".pdf", "test.pdfx", "../paper.pdf", "a\\b.pdf", "a:b.pdf",
+        for name in (None, 42, "", "test.pdfx", "../paper.pdf", "a\\b.pdf", "a:b.pdf",
                      "reference\nform.pdf", "a\0b.pdf", "c\tf.pdf", "a\x1fb.pdf"):
             with self.subTest(name=name):
                 source = ProjectSource(path, {"pdf_filename": name}, "")
                 with self.assertRaisesRegex(core.PaperInkError, "文件名无效"):
                     _ = source.pdf_name
+                with self.assertRaisesRegex(core.PaperInkError, "文件名无效"):
+                    encode_project(doc, 1, name)
+        for name in (".pdf", ".reference.pdf"):
+            with self.subTest(legacy=name):
+                source = ProjectSource(path, {"pdf_filename": name}, "")
+                self.assertEqual(source.pdf_name, name)
                 with self.assertRaisesRegex(core.PaperInkError, "文件名无效"):
                     encode_project(doc, 1, name)
         for i, name in enumerate(("纸张 01.pdf", "a.b.PDF", "a-1.PdF")):
