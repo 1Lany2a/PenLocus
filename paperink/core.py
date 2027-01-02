@@ -18,6 +18,7 @@ import json
 import math
 import os
 import re
+import stat
 import tempfile
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -155,6 +156,88 @@ def _cleanup_warning(path, temp, exc=None, *, reason=None):
     return {"kind": "cleanup", "target": path.name, "staging": temp.name, "reason": reason}
 
 
+def _verify_staged_file(temp, identity, data):
+    """Confirm the path still names this writer's regular, unchanged staging file."""
+    if identity is None or not stat.S_ISREG(identity.st_mode):
+        raise PaperInkError("暂存文件身份无效，未发布")
+    try:
+        current = os.lstat(temp)
+    except OSError as exc:
+        raise PaperInkError("暂存文件已失效，未发布") from exc
+    if stat.S_ISLNK(current.st_mode) or not stat.S_ISREG(current.st_mode):
+        raise PaperInkError("暂存文件类型异常，未发布")
+    if not os.path.samestat(identity, current) or current.st_size != len(data):
+        raise PaperInkError("暂存文件已发生变化，未发布")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(temp, flags)
+    except OSError as exc:
+        raise PaperInkError("无法校验暂存文件，未发布") from exc
+    try:
+        opened = os.fstat(fd)
+        if (stat.S_ISLNK(opened.st_mode) or not stat.S_ISREG(opened.st_mode)
+                or not os.path.samestat(identity, opened) or opened.st_size != len(data)):
+            raise PaperInkError("暂存文件身份不符，未发布")
+        chunks = []
+        remaining = len(data) + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        actual = b"".join(chunks)
+        if len(actual) != len(data) or actual != data:
+            raise PaperInkError("暂存文件内容已发生变化，未发布")
+    except OSError as exc:
+        raise PaperInkError("无法校验暂存文件，未发布") from exc
+    finally:
+        os.close(fd)
+    try:
+        after = os.lstat(temp)
+    except OSError as exc:
+        raise PaperInkError("暂存文件已失效，未发布") from exc
+    if (stat.S_ISLNK(after.st_mode) or not stat.S_ISREG(after.st_mode)
+            or not os.path.samestat(identity, after) or after.st_size != len(data)):
+        raise PaperInkError("暂存文件在校验期间发生变化，未发布")
+
+
+def _target_change_state(path):
+    """Return regular-file identity and change metadata, or None if unsafe/missing."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return None
+    return info
+
+
+def _same_target_change_state(before, after):
+    return (before is not None and after is not None
+            and stat.S_ISREG(before.st_mode) and stat.S_ISREG(after.st_mode)
+            and os.path.samestat(before, after)
+            and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns
+            and before.st_ctime_ns == after.st_ctime_ns)
+
+
+def _verify_expected_target(path, expected_digest):
+    before = _target_change_state(path)
+    if before is None:
+        raise PaperInkError("工程文件已在外部更改，请另存为")
+    try:
+        actual = digest_bytes(path.read_bytes())
+    except FileNotFoundError:
+        raise PaperInkError("工程文件已在外部更改，请另存为") from None
+    after = _target_change_state(path)
+    if not _same_target_change_state(before, after) or actual != expected_digest:
+        raise PaperInkError("工程文件已在外部更改，请另存为")
+    return after
+
+
 _CREATE_ONLY_RENAME = os.name == "nt"
 
 
@@ -187,24 +270,28 @@ def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest
                     raise OSError("写入长度不足，未发布不完整文件")
                 handle.flush()
                 os.fsync(handle.fileno())
-            if temp.stat().st_size != len(data):
-                raise OSError("暂存文件长度不符，未发布不完整文件")
+                temp_identity = os.fstat(handle.fileno())
             if expected_digest is not None:
                 # Serialize cooperating writers and check *after* staging the new bytes.
                 with _project_lock(path):
-                    if not path.is_file() or digest_bytes(path.read_bytes()) != expected_digest:
+                    target_state = _verify_expected_target(path, expected_digest)
+                    _verify_staged_file(temp, temp_identity, data)
+                    if not _same_target_change_state(target_state, _target_change_state(path)):
                         raise PaperInkError("工程文件已在外部更改，请另存为")
                     os.replace(temp, path)
                     owns_temp = False
             elif not create_only:
+                _verify_staged_file(temp, temp_identity, data)
                 os.replace(temp, path)
                 owns_temp = False
             elif _CREATE_ONLY_RENAME:
                 # Windows rename fails if another writer has claimed the destination.
+                _verify_staged_file(temp, temp_identity, data)
                 os.rename(temp, path)
                 owns_temp = False
             else:
                 # link publishes a second name; temp still belongs to this writer.
+                _verify_staged_file(temp, temp_identity, data)
                 os.link(temp, path)
         except BaseException as exc:
             pending_error = exc

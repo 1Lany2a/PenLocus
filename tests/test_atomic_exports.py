@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -56,12 +57,42 @@ class FaultFile:
         return self.inner.flush()
     def fileno(self):
         return self.inner.fileno()
+class TamperFile:
+    def __init__(self, inner):
+        self.inner = inner
+    @property
+    def name(self):
+        return self.inner.name
+    def __enter__(self):
+        self.inner.__enter__()
+        return self
+    def __exit__(self, *args):
+        result = self.inner.__exit__(*args)
+        path = Path(self.name)
+        size = path.stat().st_size
+        if mode == "staged_replace":
+            path.unlink()
+            path.write_bytes(b"X" * size)
+        else:
+            with path.open("r+b") as handle:
+                handle.write(b"X" * size)
+        return result
+    def write(self, data):
+        return self.inner.write(data)
+    def flush(self):
+        return self.inner.flush()
+    def fileno(self):
+        return self.inner.fileno()
 def factory(*args, **kwargs):
     state["temp"] += 1
     handle = real_named(*args, **kwargs)
     if mode in cleanup_modes and state["temp"] == 2:
         fault_temp.append(Path(handle.name))
-    return FaultFile(handle) if state["temp"] == 2 and mode in ("short", "enospc") else handle
+    if state["temp"] == 2 and mode in ("short", "enospc"):
+        return FaultFile(handle)
+    if state["temp"] == 2 and mode in ("staged_replace", "staged_inplace"):
+        return TamperFile(handle)
+    return handle
 def fsync(fd):
     state["fsync"] += 1
     if state["fsync"] == 2:
@@ -423,9 +454,120 @@ class AtomicExportTests(unittest.TestCase):
         self.assertEqual(len(error.warnings), 1)
         self.assertCleanupWarning(error.warnings[0], state)
         self.assertEqual(error.receipt["warnings"], error.warnings)
-        self.assertEqual([path.name for path in self.folder.glob("batch-*.gcode")],
+        self.assertEqual(sorted(path.name for path in self.folder.glob("batch-*.gcode")),
                          ["batch-1.gcode", "batch-2.gcode"])
         self.assertTrue(state["temps"][1].exists())
+
+    def test_atomic_write_rejects_post_sync_staging_tamper_before_publish(self):
+        for mode in ("replace", "inplace"):
+            for create_only, operation in ((True, "rename"), (True, "link"), (False, "replace")):
+                with self.subTest(mode=mode, operation=operation):
+                    folder = self.folder / f"tamper-{mode}-{operation}"
+                    folder.mkdir()
+                    target = folder / "target.gcode"
+                    old = b"OLD-VERSION-MUST-SURVIVE"
+                    expected = b"ORIGINAL-EXPECTED-BYTES"
+                    if not create_only:
+                        target.write_bytes(old)
+                    real_named = core.tempfile.NamedTemporaryFile
+                    seen = []
+
+                    class Tamper:
+                        def __init__(self, inner):
+                            self.inner = inner
+                            self.name = inner.name
+
+                        def __enter__(self):
+                            self.inner.__enter__()
+                            return self
+
+                        def __exit__(self, *args):
+                            result = self.inner.__exit__(*args)
+                            path = Path(self.name)
+                            size = path.stat().st_size
+                            if mode == "replace":
+                                path.unlink()
+                                path.write_bytes(b"X" * size)
+                            else:
+                                with path.open("r+b") as handle:
+                                    handle.write(b"X" * size)
+                            seen.append(path)
+                            return result
+
+                        def write(self, data):
+                            return self.inner.write(data)
+
+                        def flush(self):
+                            return self.inner.flush()
+
+                        def fileno(self):
+                            return self.inner.fileno()
+
+                    def factory(*args, **kwargs):
+                        return Tamper(real_named(*args, **kwargs))
+
+                    collected = []
+                    with patch.object(core.tempfile, "NamedTemporaryFile", side_effect=factory):
+                        if create_only:
+                            with patch.object(core, "_CREATE_ONLY_RENAME", operation == "rename"):
+                                with self.assertRaisesRegex(core.PaperInkError, "暂存文件.*已发生变化"):
+                                    core._atomic_write(target, expected, create_only=True, warnings=collected)
+                        else:
+                            with self.assertRaisesRegex(core.PaperInkError, "暂存文件.*已发生变化"):
+                                core._atomic_write(target, expected, create_only=False, warnings=collected)
+                    if create_only:
+                        self.assertFalse(target.exists())
+                    else:
+                        self.assertEqual(target.read_bytes(), old)
+                    if mode == "replace":
+                        self.assertEqual(seen[0].read_bytes(), b"X" * len(expected))
+                        self.assertEqual(len(collected), 1)
+                        self.assertIn("未删除非本次写入的文件", collected[0]["reason"])
+                    else:
+                        self.assertFalse(seen[0].exists())
+                        self.assertEqual(collected, [])
+
+    def test_atomic_write_rejects_target_changed_during_staging_verification(self):
+        for mode in ("replace", "inplace"):
+            with self.subTest(mode=mode):
+                folder = self.folder / f"target-change-{mode}"
+                folder.mkdir()
+                target = folder / "target.gcode"
+                old = b"OLD-VERSION-MUST-SURVIVE"
+                external = b"EXTERNAL-COMPLETE-VERSION" if mode == "replace" else b"EXTERNAL-VERSION!"
+                new = b"LOCAL-UNSAVED-BYTES"
+                target.write_bytes(old)
+                real = core._verify_staged_file
+                changed = []
+
+                def verify(temp, identity, data):
+                    real(temp, identity, data)
+                    if mode == "replace":
+                        incoming = folder / "incoming.gcode"
+                        incoming.write_bytes(external)
+                        os.replace(incoming, target)
+                    else:
+                        target.write_bytes(external)
+                    changed.append(target)
+
+                collected = []
+                with patch.object(core, "_verify_staged_file", side_effect=verify):
+                    with self.assertRaisesRegex(core.PaperInkError, "工程文件已在外部更改，请另存为"):
+                        core._atomic_write(target, new, expected_digest=core.digest_bytes(old),
+                                           warnings=collected)
+                self.assertEqual(changed, [target])
+                self.assertEqual(target.read_bytes(), external)
+                self.assertEqual(collected, [])
+                self.assertEqual(list(folder.glob("*.tmp")), [])
+
+    def test_staged_verification_rejects_symlink_type_without_following(self):
+        target = self.folder / "staged.txt"
+        target.write_bytes(b"data")
+        identity = os.stat(target)
+        fake = type("FakeStat", (), {"st_mode": stat.S_IFLNK | 0o777, "st_size": 4})()
+        with patch.object(core.os, "lstat", return_value=fake):
+            with self.assertRaisesRegex(core.PaperInkError, "暂存文件类型异常"):
+                core._verify_staged_file(target, identity, b"data")
 
     def test_rename_and_replace_never_unlink_recreated_temp_name(self):
         for create_only, operation in ((True, "rename"), (False, "replace")):
@@ -552,7 +694,8 @@ class AtomicExportTests(unittest.TestCase):
         return response["result"], work
 
     def test_real_cli_and_mcp_success_and_fault_receipts(self):
-        for mode in ("success", "late_claim", "short", "enospc", "fsync", "publish", "denied"):
+        for mode in ("success", "late_claim", "short", "enospc", "fsync", "publish", "denied",
+                     "staged_replace", "staged_inplace"):
             for gateway in ("cli", "mcp"):
                 with self.subTest(mode=mode, gateway=gateway):
                     result, work = self.gateway_run(gateway, mode)
@@ -583,6 +726,8 @@ class AtomicExportTests(unittest.TestCase):
                         self.assertEqual(result["failed"][0]["name"], "batch-2.gcode")
                         self.assertEqual(result["not_attempted"], ["batch-3.gcode"])
                         published = result["published"]
+                        failure_error = result["failed"][0]["error"]
+                        failure_warnings = result.get("warnings", [])
                     else:
                         self.assertTrue(result["isError"])
                         data = json.loads(result["content"][0]["text"])
@@ -591,6 +736,8 @@ class AtomicExportTests(unittest.TestCase):
                         self.assertEqual(data["failed"][0]["name"], "batch-2.gcode")
                         self.assertEqual(data["not_attempted"], ["batch-3.gcode"])
                         published = data["published"]
+                        failure_error = data["failed"][0]["error"]
+                        failure_warnings = data.get("warnings", [])
                     self.assertEqual(sorted(path.name for path in work.glob("batch-*.gcode")),
                                      ["batch-1.gcode", "batch-2.gcode"] if expected else ["batch-1.gcode"])
                     self.assertEqual(hashlib.sha256((work / "batch-1.gcode").read_bytes()).hexdigest(),
@@ -600,10 +747,24 @@ class AtomicExportTests(unittest.TestCase):
                         self.assertEqual(target.read_bytes(), expected)
                     else:
                         self.assertFalse(target.exists())
+                    if mode in ("staged_replace", "staged_inplace"):
+                        self.assertIn("暂存文件", failure_error)
+                        self.assertIn("未发布", failure_error)
+                        if mode == "staged_replace":
+                            self.assertEqual(len(failure_warnings), 1)
+                            warning = failure_warnings[0]
+                            self.assertEqual((warning["kind"], warning["page"], warning["target"]),
+                                             ("cleanup", 2, "batch-2.gcode"))
+                            self.assertTrue((work / warning["staging"]).is_file())
+                            tampered = (work / warning["staging"]).read_bytes()
+                            self.assertTrue(tampered)
+                            self.assertEqual(set(tampered), {88})
+                        else:
+                            self.assertEqual(failure_warnings, [])
                     self.assertFalse((work / "batch-3.gcode").exists())
                     self.assertEqual(list(work.glob("*.tmp")), [])
                     self.assertEqual(list(work.glob("*.lock")), [])
-        self.assertEqual(len(list(self.gateway_root.iterdir())), 14)
+        self.assertEqual(len(list(self.gateway_root.iterdir())), 18)
 
     def test_real_cli_and_mcp_cleanup_warning_receipts(self):
         expected = {
