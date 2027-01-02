@@ -600,7 +600,10 @@ const localeUI=(()=>{
 };
  const patterns=[
   [/^工程的配套 PDF 文件名无效$/, 'Invalid companion PDF filename.'],
+  [/^工程已保存 · (.+) · 已将旧配套 PDF (.+) 另存为 (.+)（原底稿保留） · (\d+) 条暂存清理警告（(.+)）$/, 'Project saved as $1. Old companion PDF $2 was copied to $3; the original was kept. $4 temporary-file cleanup warning(s): $5.'],
   [/^工程已保存 · (.+) · 已将旧配套 PDF (.+) 另存为 (.+)（原底稿保留）$/, 'Project saved as $1. Old companion PDF $2 was copied to $3; the original was kept.'],
+  [/^工程已保存 · (.+) · (.+) · (\d+) 条暂存清理警告（(.+)）$/, 'Project saved as $1 and $2. $3 temporary-file cleanup warning(s): $4.'],
+  [/^工程已保存 · (.+) · (\d+) 条暂存清理警告（(.+)）$/, 'Project saved as $1. $2 temporary-file cleanup warning(s): $3.'],
   [/^已保存 (\d+) 个文件(.*?)，(.+) 写入失败。请重新校对未保存的页面$/, 'Saved $1 file(s) $2. Could not write $3. Review the unsaved pages again.'],
   [/^已保存 (\d+) 个文件(.*?)，(.+) 写入失败，另有 (\d+) 条暂存清理警告。请重新校对未保存的页面$/, 'Saved $1 file(s) $2. Could not write $3. $4 temporary-file cleanup warning(s). Review the unsaved pages again.'],
   [/^工程填写块排版版本无效$/, 'Unsupported text layout version.'],

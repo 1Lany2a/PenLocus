@@ -2,6 +2,7 @@
 # See NOTICE for the attribution requirement under section 7(b).
 """Legacy JSON project boundary. Parse once for resource selection and document loading."""
 from dataclasses import dataclass
+import errno
 import json
 import os
 from pathlib import Path
@@ -324,8 +325,49 @@ def encode_project(doc, page, pdf_name, *, compact=False):
     return (text if compact else text+"\n").encode("utf8")
 
 
+def _project_cleanup_warnings(items, file_type, target):
+    mapped = []
+    for item in items:
+        if not isinstance(item, dict) or "staging" not in item:
+            continue
+        mapped.append({
+            "kind": item.get("kind", "cleanup"),
+            "file_type": file_type,
+            "target": target.name,
+            "staging": Path(item["staging"]).name,
+            "reason": str(item.get("reason", "暂存文件清理失败")),
+        })
+    return mapped
+
+
+def _attach_cleanup_warnings(exc, items):
+    if not items:
+        return
+    try:
+        exc.cleanup_warnings = [dict(item) for item in items]
+    except Exception:
+        pass
+
+
+def _save_failure_detail(exc):
+    if isinstance(exc, PaperInkError):
+        detail = str(exc).strip()
+    elif isinstance(exc, OSError):
+        detail = getattr(exc, "strerror", None)
+        detail = detail.strip() if isinstance(detail, str) else ""
+        if any(sep in detail for sep in ("/", "\\")) or re.search(r"[A-Za-z]:", detail):
+            detail = ""
+        code = errno.errorcode.get(getattr(exc, "errno", None))
+        detail = ("".join(ch for ch in detail if ord(ch) >= 32)[:160] or "写入失败")
+        if code:
+            detail += f"（{code}）"
+    else:
+        detail = "写入失败"
+    return detail or "写入失败"
+
+
 def save_document(doc, project_path, pdf_path, current_page, *, create_only=False, expected_digest=None,
-                  compact=False, limit=None, exclusive_pdf=False):
+                  compact=False, limit=None, exclusive_pdf=False, warnings=None):
     """Publish one project. Only a checked current version can replace an existing file."""
     from .core import _atomic_write
 
@@ -356,8 +398,24 @@ def save_document(doc, project_path, pdf_path, current_page, *, create_only=Fals
     encoded = encode_project(doc, current_page, source.name, compact=compact)
     if limit is not None and len(encoded) > limit:
         raise PaperInkError("工程超过 160 MB，请拆分")
+    collected = []
+
+    def forward(raw, file_type, target):
+        mapped = _project_cleanup_warnings(raw, file_type, target)
+        collected.extend(mapped)
+        if warnings is not None:
+            warnings.extend(dict(item) for item in mapped)
+        return mapped
+
     if create_pdf:
-        _atomic_write(source, doc._source_bytes, create_only=True)
+        raw_pdf = []
+        try:
+            _atomic_write(source, doc._source_bytes, create_only=True, warnings=raw_pdf)
+        except BaseException as exc:
+            forward(raw_pdf, "pdf", source)
+            _attach_cleanup_warnings(exc, collected)
+            raise
+        forward(raw_pdf, "pdf", source)
 
     def verify_companion():
         if source.is_symlink() or not source.is_file():
@@ -365,14 +423,26 @@ def save_document(doc, project_path, pdf_path, current_page, *, create_only=Fals
         if digest_bytes(source.read_bytes()) != doc.pdf_sha256:
             raise _CompanionChanged("配套 PDF 在保存完成前已发生变化，工程未保存；请另存为新工程并保留外部文件")
 
+    raw_project = []
     try:
         _atomic_write(target, encoded, create_only=create_only,
-                      expected_digest=None if create_only else expected_digest, pre_publish=verify_companion)
-    except _CompanionChanged:
+                      expected_digest=None if create_only else expected_digest, pre_publish=verify_companion,
+                      warnings=raw_project)
+    except _CompanionChanged as exc:
+        forward(raw_project, "plx", target)
+        _attach_cleanup_warnings(exc, collected)
         raise
     except (OSError, PaperInkError) as exc:
+        forward(raw_project, "plx", target)
         if create_pdf:
-            raise PaperInkError(f"工程未保存，未删除新建的底稿副本：{source.name}") from exc
+            warning_note = f"；另有 {len(collected)} 条暂存清理警告" if collected else ""
+            error = PaperInkError(
+                f"工程未保存，未删除新建的底稿副本：{source.name}；{_save_failure_detail(exc)}{warning_note}")
+            error.original_error = exc
+            _attach_cleanup_warnings(error, collected)
+            raise error from exc
+        _attach_cleanup_warnings(exc, collected)
         raise
+    forward(raw_project, "plx", target)
     doc.pdf_path = source
     return digest_bytes(encoded)

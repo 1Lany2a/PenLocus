@@ -595,14 +595,19 @@ class PaperInkApp(CanvasViewMixin):
                     pdf_copy = candidate
         try:
             create = save_as or not self.current_project
+            warnings = []
             digest = self.doc.save_project(target, pdf_path=pdf_copy, current_page=self.page,
-                                           create_only=create, expected_digest=None if create else self.doc.project_digest)
+                                           create_only=create, expected_digest=None if create else self.doc.project_digest,
+                                           warnings=warnings)
             self.doc.project_digest = digest
             if pdf_copy:
                 self.doc.pdf_path = pdf_copy
             self.current_project, self.dirty = target.resolve(), False
             self.refresh_source()
-            self.set_status("已保存工程：%s · %s" % (target.name, self.doc.pdf_path.name))
+            status = "已保存工程：%s · %s" % (target.name, self.doc.pdf_path.name)
+            if warnings:
+                status += " · %d 条暂存清理警告" % len(warnings)
+            self.set_status(status)
             self.title_tick()
             return True
         except Exception as exc:

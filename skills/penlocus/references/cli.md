@@ -17,6 +17,8 @@ $cli = Join-Path $PWD 'penlocus-cli.exe'
 
 G-code 导出成功保留 `output` 或 `pages`/`outputs`，并返回 `published`（每项含 `name`、`sha256`）；若有暂存清理警告，还返回 `warnings`（每项含 `kind: cleanup`、`page`、`target`、暂存基名 `staging` 和脱敏原因 `reason`）。部分页已写出后失败仍返回非零退出码和 `ok: false`，同时给出 `published`、`failed`（每项含 `name`、`error`）与 `not_attempted`，之前或本次的清理警告仍放在 `warnings`。不要删除已发布的成功文件或重试覆盖外部占用文件；处理失败原因后重新校对，再用新文件名导出。
 
+工程创建、编辑或另存成功保留原有输出字段；仅当新底稿或 PLX 发布后清理暂存失败时追加 `warnings`（每项含 `kind: cleanup`、`file_type: pdf|plx`、`target`、暂存基名 `staging` 和脱敏原因 `reason`）。这类警告表示已经保存成功，不需要重复写入；若 PDF 已发布而 PLX 真正失败，命令仍失败并保留原故障及警告，按错误修正后重试。
+
 ## 纸张与排版
 
 例中使用空白 B5，已有表格时继续使用它的 PDF。字体文件需已获准导入并放在工作目录中。只需预览已有字体时，先运行 list-fonts，使用返回的 key 即可。

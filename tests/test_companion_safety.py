@@ -439,6 +439,42 @@ class CompanionSafetyTests(TestCase):
         self.assertEqual(reopened.fills(1)[0].text, "一二")
         self.assertEqual(reopened.pdf_path.name, "output.source.pdf")
 
+    def test_external_project_change_during_companion_check_rejects_and_stays_recoverable(self):
+        session, state = self.blank_session()
+        session.execute("save", state)
+        project, companion = session.project, session.doc.pdf_path
+        original = project.read_bytes()
+        incoming = self.root / "incoming.plx"
+        incoming.write_bytes(original + b"\n")
+        external = incoming.read_bytes()
+        state["pages"][0][0]["text"] = "一二"
+        before = (session.project, session.project_digest, session.doc.pdf_path)
+        real = project_io.digest_bytes
+        calls = 0
+
+        def digest(data):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                os.replace(incoming, project)
+            return real(data)
+
+        with patch.object(project_io, "digest_bytes", side_effect=digest):
+            with self.assertRaisesRegex(core.PaperInkError, "工程文件已在外部更改，请另存为"):
+                session.execute("save", dict(state, returnFallbacks=True))
+        self.assertEqual(calls, 2)
+        self.assertEqual(project.read_bytes(), external)
+        self.assertEqual((session.project, session.project_digest, session.doc.pdf_path), before)
+        self.assertEqual(session.snapshot(state).fills(1)[0].text, "一二")
+        self.assertEqual(list(self.root.glob("*.lock")), [])
+        copy = self.root / "recovered.plx"
+        session.pick = lambda *args: copy
+        result = session.execute("save", dict(state, saveAs=True, returnFallbacks=True))
+        self.assertEqual(result["name"], "recovered.plx")
+        self.assertEqual(project.read_bytes(), external)
+        reopened, _ = core.Document.load_project(copy, None, self.catalog)
+        self.assertEqual(reopened.fills(1)[0].text, "一二")
+
     def test_deleted_companion_before_publish_rejects(self):
         session, state = self.blank_session()
         session.execute("save", state)

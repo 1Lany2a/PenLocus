@@ -140,6 +140,7 @@ class Session:
         self.saved_companion = None
         self.migrated_companion = None
         self.last_export_warnings = []
+        self.last_save_warnings = []
 
     def font(self, index):
         if type(index) is not int or not 0 <= index < len(self.keys):
@@ -338,6 +339,7 @@ class Session:
         return doc
 
     def save(self, doc, p, save_as=False):
+        self.last_save_warnings = []
         current = self.project
         dest = self.pick("plx", "PenLocus.plx") if save_as or not current else current
         if not dest:
@@ -360,11 +362,29 @@ class Session:
                     suffix = ".source.pdf" if index == 1 else f".source-{index}.pdf"
                     pdf = dest.with_suffix(suffix)
                     index += 1
+        warnings = []
         try:
             saved_digest = doc.save_project(dest, pdf, current_page=p, create_only=new_file,
-                                            expected_digest=None if new_file else self.project_digest)
+                                            expected_digest=None if new_file else self.project_digest,
+                                            warnings=warnings)
         except FileExistsError as exc:
-            raise PaperInkError("文件名已被占用，请重新保存") from exc
+            self.last_save_warnings = [dict(item) for item in getattr(exc, "cleanup_warnings", warnings)]
+            error = PaperInkError("文件名已被占用，请重新保存")
+            if self.last_save_warnings:
+                error.cleanup_warnings = [dict(item) for item in self.last_save_warnings]
+            raise error from exc
+        except BaseException as exc:
+            collected = getattr(exc, "cleanup_warnings", None)
+            if collected is None:
+                collected = warnings
+            self.last_save_warnings = [dict(item) for item in collected]
+            if self.last_save_warnings and not getattr(exc, "cleanup_warnings", None):
+                try:
+                    exc.cleanup_warnings = [dict(item) for item in self.last_save_warnings]
+                except Exception:
+                    pass
+            raise
+        self.last_save_warnings = [dict(item) for item in warnings]
         if doc.pdf_path != old_pdf:
             self.blank = False
         self.doc.pdf_path = doc.pdf_path
@@ -563,6 +583,8 @@ class Session:
             result = dict(name=name, fallbacks=chains, companion=self.saved_companion)
             if self.migrated_companion:
                 result["migratedCompanion"] = self.migrated_companion
+            if self.last_save_warnings:
+                result["warnings"] = [dict(item) for item in self.last_save_warnings]
             return result
         if op == "pdf":
             target = self.pick("pdf", f"PenLocus-{p}.pdf")

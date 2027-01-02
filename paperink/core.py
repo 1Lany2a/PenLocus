@@ -1681,10 +1681,11 @@ class Document:
                 "actual_page_count": self.page_count}
 
     def save_project(self, project_path: Path | str, pdf_path: Path | str | None = None,
-                     current_page: int = 1, *, create_only=False, expected_digest=None) -> str:
+                     current_page: int = 1, *, create_only=False, expected_digest=None,
+                     warnings=None) -> str:
         from .project_io import save_document
         return save_document(self, project_path, pdf_path, current_page, create_only=create_only,
-                             expected_digest=expected_digest)
+                             expected_digest=expected_digest, warnings=warnings)
 
     @classmethod
     def load_project(cls, project_path: Path | str, pdf_path: Path | str | None, catalog: GlyphCatalog) -> tuple["Document", int]:

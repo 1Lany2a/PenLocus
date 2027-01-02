@@ -572,6 +572,7 @@ class Workspace:
         self.catalog = None
         self.font_dir = font_dir or font_directory()
         self.library = None
+        self.last_save_warnings = []
 
     def file(self, name, suffixes, new=False):
         if (not isinstance(name, str) or not name or any(c in name for c in "/\\:")
@@ -657,6 +658,7 @@ class Workspace:
 
     def call(self, name, args):
         validate(name, args)
+        self.last_save_warnings = []
         doc, current = self.load(args)
         catalog = doc.catalog if doc else self.catalog
         if name == "import_font":
@@ -777,8 +779,19 @@ class Workspace:
                 result["block_id"] = block.id
             result.update(report(doc, page))
             blank = name == "create_blank"
-            save_document(doc, path, pdf if blank else None, page, create_only=True,
-                          compact=True, limit=LIMIT, exclusive_pdf=blank)
+            save_warnings = []
+            try:
+                save_document(doc, path, pdf if blank else None, page, create_only=True,
+                              compact=True, limit=LIMIT, exclusive_pdf=blank, warnings=save_warnings)
+            except BaseException as exc:
+                collected = getattr(exc, "cleanup_warnings", None)
+                if collected is None:
+                    collected = save_warnings
+                self.last_save_warnings = [dict(item) for item in collected]
+                raise
+            self.last_save_warnings = [dict(item) for item in save_warnings]
+            if save_warnings:
+                result["warnings"] = [dict(item) for item in save_warnings]
             return {**result, "output": path.name}
         with path.open("xb") as stream:
             stream.write(data)
