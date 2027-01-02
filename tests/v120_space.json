@@ -1,0 +1,220 @@
+{
+  "font": {
+    "schema": "paperink.original-glyphs/1",
+    "fonts": [
+      {
+        "key": "letters",
+        "name": "Synthetic",
+        "variants": {
+          "一": [
+            {
+              "id": "19968",
+              "advance_mm": 6,
+              "strokes": [
+                [
+                  [
+                    1,
+                    1
+                  ],
+                  [
+                    5,
+                    4
+                  ]
+                ]
+              ]
+            }
+          ],
+          "　": [
+            {
+              "id": "12288",
+              "advance_mm": 6,
+              "strokes": [
+                [
+                  [
+                    1,
+                    1
+                  ],
+                  [
+                    5,
+                    4
+                  ]
+                ]
+              ]
+            }
+          ],
+          "二": [
+            {
+              "id": "20108",
+              "advance_mm": 6,
+              "strokes": [
+                [
+                  [
+                    1,
+                    1
+                  ],
+                  [
+                    5,
+                    4
+                  ]
+                ]
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "block": {
+    "id": "fill-001",
+    "page_number": 1,
+    "x_mm": 20.0,
+    "y_mm": 35.0,
+    "width_mm": 150.0,
+    "height_mm": 60.0,
+    "text": "一　二",
+    "font_size_mm": 6.2,
+    "line_height_mm": 8.6,
+    "align": "left",
+    "font_key": "letters",
+    "layout_state": "valid",
+    "layout_sha256": "d9a162e97edb9bf5e6f700f5513a923f9c89619ffc7850ed31d53c1e4e617b1d",
+    "layout": {
+      "state": "valid",
+      "missing": [],
+      "overflow": false,
+      "placements": [
+        {
+          "kind": "glyph",
+          "char": "一",
+          "glyph_id": "b74b5bc25b89ad6a301569f39bbfe74f816a57d69be3c40fbb8b9733e7911dc2",
+          "font_key": "letters",
+          "origin_mm": [
+            20.543066,
+            35.543066
+          ],
+          "scale": 0.905109489,
+          "row_top_mm": 35.543066,
+          "strokes_mm": [
+            [
+              [
+                21.448175,
+                36.448175
+              ],
+              [
+                25.068613,
+                39.163504
+              ]
+            ]
+          ],
+          "bounds_mm": [
+            21.448175,
+            36.448175,
+            25.068613,
+            39.163504
+          ],
+          "inside_block": true,
+          "inside_paper": true
+        },
+        {
+          "kind": "glyph",
+          "char": "　",
+          "glyph_id": "c9f298033cb42d0e5d34643d88300b2b92d267fb1cd5581ebd37d2f6e6ff7ddd",
+          "font_key": "letters",
+          "origin_mm": [
+            26.172847,
+            35.543066
+          ],
+          "scale": 0.905109489,
+          "row_top_mm": 35.543066,
+          "strokes_mm": [
+            [
+              [
+                27.077956,
+                36.448175
+              ],
+              [
+                30.698394,
+                39.163504
+              ]
+            ]
+          ],
+          "bounds_mm": [
+            27.077956,
+            36.448175,
+            30.698394,
+            39.163504
+          ],
+          "inside_block": true,
+          "inside_paper": true
+        },
+        {
+          "kind": "glyph",
+          "char": "二",
+          "glyph_id": "62cbea255ed9326a5d334bb7172510d074379991d06498195b31bbb1cb399258",
+          "font_key": "letters",
+          "origin_mm": [
+            31.802628,
+            35.543066
+          ],
+          "scale": 0.905109489,
+          "row_top_mm": 35.543066,
+          "strokes_mm": [
+            [
+              [
+                32.707737,
+                36.448175
+              ],
+              [
+                36.328175,
+                39.163504
+              ]
+            ]
+          ],
+          "bounds_mm": [
+            32.707737,
+            36.448175,
+            36.328175,
+            39.163504
+          ],
+          "inside_block": true,
+          "inside_paper": true
+        }
+      ],
+      "content": [
+        {
+          "kind": "glyph",
+          "char": "一",
+          "x_mm": 20.543066
+        },
+        {
+          "kind": "glyph",
+          "char": "　",
+          "x_mm": 26.172847
+        },
+        {
+          "kind": "glyph",
+          "char": "二",
+          "x_mm": 31.802628
+        }
+      ],
+      "block_mm": [
+        20.0,
+        35.0,
+        150.0,
+        60.0
+      ],
+      "font_key": "letters",
+      "text_sha256": "ec2a8e7e0726eb2e71d6be656a937985b4d1d8575eb9be6a57dc9f50d7dd2873"
+    },
+    "write_state": "unplanned",
+    "variation_enabled": false,
+    "variation_seed": 1,
+    "variation_height": 50.0,
+    "variation_width": 50.0,
+    "variation_rotation": 50.0,
+    "variation_stroke": 50.0,
+    "variation_bend": 50.0,
+    "locked": true
+  },
+  "paths_sha256": "f64cd6ddddc52bba6b533f774108603d78bea97f665836f671c309c1b770f4cd"
+}

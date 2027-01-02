@@ -1,7 +1,7 @@
 'use strict';
 
 // Native dialogs own all paths. The bridge exchanges only data and document revisions.
-let frames={},options={}, busy=false, changed=false;
+let frames={},paperBoxes={},options={}, busy=false, changed=false;
 const inkCache=new Map();
 const serialize=()=>JSON.stringify({pages:committedPages(),anchors,sizes,frames,options});
 const payload=()=>({version:source.version,page:page+1,pages:committedPages(),anchors,sizes,frames,options});
@@ -99,7 +99,7 @@ function openDocument(op,args={}){
   setCardMode(false);textDefaults=newTextDefaults();cardLimit=100;lastProblem="";$('canvasWarning').classList.remove('visible');
   pendingBox=null;previousPaper?.remove();previousPaper=null;
   source={version:data.version,images:new Map(),blank:data.blank,fontErrors:data.fontErrors};
-  frames=data.frames||{};sizes=data.sizes;pages=data.pages;anchors=data.anchors;page=data.first;
+  frames=data.frames||{};paperBoxes=data.paperBoxes||{};sizes=data.sizes;pages=data.pages;anchors=data.anchors;page=data.first;
   options=data.options;
   if(op!=='open')applyExportDefaults();
   fonts=data.fonts;seq=data.nextId-1;

@@ -13,6 +13,7 @@ import hashlib
 from decimal import Decimal
 
 from .core import Document, PaperInkError, _finite
+from .replay import ReplayError, compare_grbl_job, replay_grbl
 
 
 MODE = "offline_grbl_relative_plan_only"
@@ -242,19 +243,70 @@ def build_grbl_job(doc: Document, page_number: int, *, feed_mm_min=DEFAULT_FEED,
     }
 
 
-def write_grbl_job(job: dict, destination) -> str:
+def checked_gcode_bytes(job):
+    """Return exactly the reviewed offline payload, never device commands for dispatch."""
+    if (job.get("schema") != "paperink.grbl-job/3" or job.get("status") != "generated_not_sent"
+            or job.get("dispatch_allowed") is not False):
+        raise PaperInkError("没有可落盘的离线 G-code 计划")
+    payload = job["gcode"].encode("ascii")
+    if hashlib.sha256(payload).hexdigest() != job.get("sha256"):
+        raise PaperInkError("G-code 文本与预览摘要不一致，拒绝写出")
+    return payload
+
+
+def review_grbl_job(doc: Document, page: int):
+    """Build, replay and verify one page. The caller owns approval and output."""
+    if page in doc.suggested_origins or not doc.calibration(page).is_valid:
+        raise PaperInkError("请重新核对本页原点")
+    job = build_grbl_job(doc, page, **doc.export_job_options())
+    payload = checked_gcode_bytes(job)
+    try:
+        result = compare_grbl_job(job, replay_grbl(job["gcode"]))
+    except ReplayError as exc:
+        raise PaperInkError("虚拟回放校验失败，已阻止导出") from exc
+    if not result["passed"]:
+        raise PaperInkError("虚拟回放与计划笔迹不一致，已阻止导出")
+    return job, payload, result
+
+
+def _cleanup_warnings(job, target, items):
+    page = job.get("page_number") if isinstance(job, dict) else None
+    return [dict(kind=item.get("kind", "cleanup"), page=page, target=target.name,
+                 staging=item["staging"], reason=item["reason"]) for item in items]
+
+
+def write_grbl_job(job: dict, destination, *, warnings=None) -> str:
     """Write a brand-new ASCII .gcode file. Refuse to overwrite any existing file."""
     from pathlib import Path
     from .core import _atomic_write
-    if job.get("schema") != "paperink.grbl-job/3" or job.get("status") != "generated_not_sent" or job.get("dispatch_allowed") is not False:
-        raise PaperInkError("没有可落盘的离线 G-code 计划")
-    target = Path(destination).resolve()
+    payload = checked_gcode_bytes(job)
+    target = Path(destination).absolute()
     if target.suffix.lower() not in (".gcode", ".nc"):
         raise PaperInkError("请使用新的 .gcode 或 .nc 文件名")
-    if target.exists():
+    if target.is_symlink() or target.exists():
         raise PaperInkError("目标文件已存在；为保留旧输出，请选择新文件名")
-    payload = job["gcode"].encode("ascii")
-    if hashlib.sha256(payload).hexdigest() != job["sha256"]:
-        raise PaperInkError("G-code 文本与预览摘要不一致，拒绝写出")
-    _atomic_write(target, payload)
+    raw_warnings = []
+    try:
+        _atomic_write(target, payload, create_only=True, warnings=raw_warnings)
+    except FileExistsError as exc:
+        cleanup = _cleanup_warnings(job, target, raw_warnings)
+        if warnings is not None:
+            warnings.extend(dict(item) for item in cleanup)
+        error = PaperInkError("目标文件已存在；为保留旧输出，请选择新文件名")
+        if cleanup:
+            error.cleanup_warnings = [dict(item) for item in cleanup]
+        raise error from exc
+    except BaseException as exc:
+        cleanup = _cleanup_warnings(job, target, raw_warnings)
+        if warnings is not None:
+            warnings.extend(dict(item) for item in cleanup)
+        if cleanup:
+            try:
+                exc.cleanup_warnings = [dict(item) for item in cleanup]
+            except Exception:
+                pass
+        raise
+    cleanup = _cleanup_warnings(job, target, raw_warnings)
+    if warnings is not None:
+        warnings.extend(dict(item) for item in cleanup)
     return str(target)

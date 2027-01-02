@@ -22,6 +22,13 @@ def failure(exc):
     return "无法处理输入，请检查参数、工程和底稿"
 
 
+def failure_details(exc):
+    receipt = getattr(exc, "receipt", None)
+    if not isinstance(receipt, dict):
+        return {}
+    return {key: receipt[key] for key in ("published", "failed", "not_attempted", "warnings") if key in receipt}
+
+
 def encode(data):
     return json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
 
@@ -36,7 +43,12 @@ def tool_result(workspace, params):
                                 data=base64.b64encode(png).decode("ascii")))
         return dict(content=content)
     except Exception as error:
-        return dict(isError=True, content=[dict(type="text", text=failure(error))])
+        details = failure_details(error)
+        if not details:
+            return dict(isError=True, content=[dict(type="text", text=failure(error))])
+        payload = dict(error=failure(error), **details)
+        return dict(isError=True, content=[dict(type="text", text=encode(payload))],
+                    structuredContent=payload)
 
 
 def valid_request_id(value):
@@ -143,7 +155,7 @@ def main(mcp=False):
         result = workspace.call(args.pop("command").replace("-", "_"), args)
         data = dict(ok=True, result=result)
     except Exception as exc:
-        data = dict(ok=False, error=failure(exc))
+        data = dict(ok=False, error=failure(exc), **failure_details(exc))
     stream = sys.stderr if mcp else sys.stdout
     stream.buffer.write((encode(data) + "\n").encode("utf8"))
     return 0 if data["ok"] else 1

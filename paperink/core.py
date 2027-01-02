@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import base64
 import copy
+import errno
 import gzip
 import hashlib
 import json
 import math
 import os
 import re
+import stat
 import tempfile
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -134,31 +136,184 @@ def _project_lock(path):
         os.close(fd)
 
 
-def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None) -> None:
+def _cleanup_reason(exc):
+    code = errno.errorcode.get(getattr(exc, "errno", None))
+    detail = getattr(exc, "strerror", None)
+    detail = detail.strip() if isinstance(detail, str) else ""
+    if detail and not any(sep in detail for sep in ("/", "\\")) and not re.search(r"[A-Za-z]:", detail):
+        detail = "".join(ch for ch in detail if ord(ch) >= 32)[:160]
+        reason = f"暂存文件清理失败：{detail}"
+    else:
+        reason = "暂存文件清理失败"
+    if code:
+        reason += f"（{code}）"
+    return reason
+
+
+def _cleanup_warning(path, temp, exc=None, *, reason=None):
+    if reason is None:
+        reason = _cleanup_reason(exc)
+    return {"kind": "cleanup", "target": path.name, "staging": temp.name, "reason": reason}
+
+
+def _verify_staged_file(temp, identity, data):
+    """Confirm the path still names this writer's regular, unchanged staging file."""
+    if identity is None or not stat.S_ISREG(identity.st_mode):
+        raise PaperInkError("暂存文件身份无效，未发布")
+    try:
+        current = os.lstat(temp)
+    except OSError as exc:
+        raise PaperInkError("暂存文件已失效，未发布") from exc
+    if stat.S_ISLNK(current.st_mode) or not stat.S_ISREG(current.st_mode):
+        raise PaperInkError("暂存文件类型异常，未发布")
+    if not os.path.samestat(identity, current) or current.st_size != len(data):
+        raise PaperInkError("暂存文件已发生变化，未发布")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    try:
+        fd = os.open(temp, flags)
+    except OSError as exc:
+        raise PaperInkError("无法校验暂存文件，未发布") from exc
+    try:
+        opened = os.fstat(fd)
+        if (stat.S_ISLNK(opened.st_mode) or not stat.S_ISREG(opened.st_mode)
+                or not os.path.samestat(identity, opened) or opened.st_size != len(data)):
+            raise PaperInkError("暂存文件身份不符，未发布")
+        chunks = []
+        remaining = len(data) + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        actual = b"".join(chunks)
+        if len(actual) != len(data) or actual != data:
+            raise PaperInkError("暂存文件内容已发生变化，未发布")
+    except OSError as exc:
+        raise PaperInkError("无法校验暂存文件，未发布") from exc
+    finally:
+        os.close(fd)
+    try:
+        after = os.lstat(temp)
+    except OSError as exc:
+        raise PaperInkError("暂存文件已失效，未发布") from exc
+    if (stat.S_ISLNK(after.st_mode) or not stat.S_ISREG(after.st_mode)
+            or not os.path.samestat(identity, after) or after.st_size != len(data)):
+        raise PaperInkError("暂存文件在校验期间发生变化，未发布")
+
+
+def _target_change_state(path):
+    """Return regular-file identity and change metadata, or None if unsafe/missing."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return None
+    return info
+
+
+def _same_target_change_state(before, after):
+    return (before is not None and after is not None
+            and stat.S_ISREG(before.st_mode) and stat.S_ISREG(after.st_mode)
+            and os.path.samestat(before, after)
+            and before.st_size == after.st_size
+            and before.st_mtime_ns == after.st_mtime_ns
+            and before.st_ctime_ns == after.st_ctime_ns)
+
+
+def _verify_expected_target(path, expected_digest):
+    before = _target_change_state(path)
+    if before is None:
+        raise PaperInkError("工程文件已在外部更改，请另存为")
+    try:
+        actual = digest_bytes(path.read_bytes())
+    except FileNotFoundError:
+        raise PaperInkError("工程文件已在外部更改，请另存为") from None
+    after = _target_change_state(path)
+    if not _same_target_change_state(before, after) or actual != expected_digest:
+        raise PaperInkError("工程文件已在外部更改，请另存为")
+    return after
+
+
+_CREATE_ONLY_RENAME = os.name == "nt"
+
+
+def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None, warnings=None) -> list:
     path = path.absolute() if create_only else path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     temp = Path(handle.name)
+    cleanup_warnings = []
+    owns_temp = True
+    pending_error = None
+    temp_identity = None
+
+    def record(warning):
+        cleanup_warnings.append(warning)
+        if warnings is not None:
+            warnings.append(dict(warning))
+        if pending_error is not None:
+            try:
+                pending_error.cleanup_warnings = [dict(item) for item in cleanup_warnings]
+            except Exception:
+                pass
+
     try:
-        with handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if expected_digest is not None:
-            # Serialize cooperating writers and check *after* staging the new bytes.
-            with _project_lock(path):
-                if not path.is_file() or digest_bytes(path.read_bytes()) != expected_digest:
-                    raise PaperInkError("工程文件已在外部更改，请另存为")
+        try:
+            with handle:
+                temp_identity = os.fstat(handle.fileno())
+                written = handle.write(data)
+                if written != len(data):
+                    raise OSError("写入长度不足，未发布不完整文件")
+                handle.flush()
+                os.fsync(handle.fileno())
+                temp_identity = os.fstat(handle.fileno())
+            if expected_digest is not None:
+                # Serialize cooperating writers and check *after* staging the new bytes.
+                with _project_lock(path):
+                    target_state = _verify_expected_target(path, expected_digest)
+                    _verify_staged_file(temp, temp_identity, data)
+                    if not _same_target_change_state(target_state, _target_change_state(path)):
+                        raise PaperInkError("工程文件已在外部更改，请另存为")
+                    os.replace(temp, path)
+                    owns_temp = False
+            elif not create_only:
+                _verify_staged_file(temp, temp_identity, data)
                 os.replace(temp, path)
-        elif not create_only:
-            os.replace(temp, path)
-        elif os.name == "nt":
-            # Windows rename fails if another writer has claimed the destination.
-            os.rename(temp, path)
-        else:
-            os.link(temp, path)
+                owns_temp = False
+            elif _CREATE_ONLY_RENAME:
+                # Windows rename fails if another writer has claimed the destination.
+                _verify_staged_file(temp, temp_identity, data)
+                os.rename(temp, path)
+                owns_temp = False
+            else:
+                # link publishes a second name; temp still belongs to this writer.
+                _verify_staged_file(temp, temp_identity, data)
+                os.link(temp, path)
+        except BaseException as exc:
+            pending_error = exc
+            raise
     finally:
-        temp.unlink(missing_ok=True)
+        if owns_temp:
+            try:
+                current = os.lstat(temp)
+            except FileNotFoundError:
+                current = None
+            except Exception as exc:
+                record(_cleanup_warning(path, temp, reason="无法检查暂存文件，未删除：" + _cleanup_reason(exc)))
+                current = None
+            if current is not None:
+                if temp_identity is None or not os.path.samestat(temp_identity, current):
+                    record(_cleanup_warning(path, temp, reason="暂存文件名已被其他文件占用，未删除非本次写入的文件"))
+                else:
+                    try:
+                        temp.unlink(missing_ok=True)
+                    except Exception as exc:
+                        record(_cleanup_warning(path, temp, exc))
+    return cleanup_warnings
 
 
 @dataclass(frozen=True)
@@ -575,6 +730,8 @@ class FillItem:
     locked: bool = False
     simulation: dict = field(default_factory=dict)
     fallback_fonts: list[str] = field(default_factory=list)
+    # Absent in ordinary files. Version 1 treats non-ASCII spaces as glyphs.
+    layout_version: int | None = None
 
     @staticmethod
     def validate_simulation(settings):
@@ -595,12 +752,17 @@ class FillItem:
             if not low <= _finite(settings[name], name) <= high:
                 raise PaperInkError("手写模拟参数超出范围")
 
+    def spacing(self, char):
+        if self.locked and self.layout_version == 1:
+            return char in " \t\r\n"
+        return is_spacing(char)
+
     def font_requests(self):
         # Run keys use the UTF-16 offsets exposed by the editor.
         requests = {}
         pos = 0
         for char in self.text:
-            if not is_spacing(char):
+            if not self.spacing(char):
                 key = self.runs.get(str(pos), {}).get("font", self.font_key)
                 requests.setdefault(key, set()).add(char)
             pos += 2 if ord(char) > 0xffff else 1
@@ -662,7 +824,7 @@ class FillItem:
 
     def to_dict(self):
         return {key: getattr(self, key) for key in self.__dataclass_fields__
-                if key not in ("runs", "paragraphs", "letter_spacing_mm", "locked", "simulation", "fallback_fonts") or getattr(self, key)}
+                if key not in ("runs", "paragraphs", "letter_spacing_mm", "locked", "simulation", "fallback_fonts", "layout_version") or getattr(self, key)}
 
     @classmethod
     def from_dict(cls, data):
@@ -682,6 +844,9 @@ class FillItem:
         if isinstance(obj.simulation, dict):
             obj.simulation.pop("frequency", None)  # Retired from the initial desktop preview.
         cls.validate_simulation(obj.simulation)
+        if "layout_version" in data and (type(obj.layout_version) is not int
+                                         or obj.layout_version not in (1, 2) or not obj.locked):
+            raise PaperInkError("工程填写块排版版本无效")
         if not isinstance(obj.locked, bool):
             raise PaperInkError("书写区锁定状态无效")
         if not isinstance(obj.variation_enabled, bool):
@@ -702,12 +867,16 @@ class FillItem:
         return obj
 
 
+def fit_scale(size, frame):
+    return min(size[0]/frame[0], size[1]/frame[1])
+
+
 def background_box_mm(doc, page_number):
     width, height = doc.page_sizes_mm[page_number - 1]
     frame = getattr(doc, "fit_frames", {}).get(str(page_number))
     if not frame:
         return 0, 0, width, height
-    scale = min(width / frame[0], height / frame[1])
+    scale = fit_scale((width, height), frame)
     dx, dy = (width - frame[0] * scale) / 2, (height - frame[1] * scale) / 2
     return dx, dy, width - dx, height - dy
 
@@ -943,6 +1112,10 @@ class Document:
         self._ensure_layout(page_number)
         return self._snapshot(page_number)
 
+    def restore_locked(self, item, original, lines=None):
+        from .project_rules import restore_locked
+        return restore_locked(self, item, original, lines)
+
     def _ensure_layout(self, page_number=None):
         """Prepare ink without copying every point into an unused snapshot."""
         if page_number is not None:
@@ -953,6 +1126,10 @@ class Document:
                 self._layout_item(item)
 
     def _layout_item(self, item: FillItem):
+        if item.locked:
+            from .project_rules import has_locked_layout
+            if has_locked_layout(item):
+                return
         if item.layout_state in ("valid", "overflow", "missing") and item.layout is not None and item.layout_sha256:
             # Older projects can have a cached false missing-glyph result for spaces.
             stale = item.layout_state == "missing" and any(isinstance(c, str) and is_spacing(c) for c in item.layout.get("missing", []))
@@ -1041,7 +1218,7 @@ class Document:
                 style = item.runs.get(str(pos), {})
                 scale = style.get("size", item.font_size_mm) / 6.85
                 spacing = style.get("gap", item.letter_spacing_mm)
-                if is_spacing(ch):
+                if item.spacing(ch):
                     # Keep full-width paragraph indents and the editor's UTF-16 offsets.
                     if ch in ("\u3000", "\u2003"):
                         advance = 6.85 * scale
@@ -1064,7 +1241,7 @@ class Document:
                 if ch in (" ", "\t") and not used:
                     advance = 0
                 before = row[-1][-1] if row else 0
-                if ch in ("\u200b", "\ufeff"):
+                if item.spacing(ch) and ch in ("\u200b", "\ufeff"):
                     # Preserve the caret offset and carry the previous tracking through once.
                     spacing, before, scale = before, 0, 0
                 count, shift, total = 1, 0, advance
@@ -1104,7 +1281,7 @@ class Document:
                             mistakes = []
                     shift = total + gap if mistakes else 0
                     total += shift
-                if used and used + before + total > limit and not is_spacing(ch):
+                if used and used + before + total > limit and not item.spacing(ch):
                     placed_rows.append((row, used, start, pos, fmt))
                     row, used, start, before = [], 0.0, pos, 0
                 if shift:
@@ -1139,15 +1316,15 @@ class Document:
                     # Report actual unresolved occurrences, including repeated characters.
                     # A run may cover a glyph that another font on this same line lacks.
                     for cell, (char, _, glyph, *_) in zip(lines[-1]["chars"], row, strict=True):
-                        if glyph is None and not is_spacing(char):
+                        if glyph is None and not item.spacing(char):
                             cell["missing"] = True
             if y + 7.9 * tallest > top + h + POSITION_TOLERANCE_MM:
                 overflow = True
-                content.append({"kind": "unplaced_line", "text": "".join(t[0] for t in row if not is_spacing(t[0]))})
+                content.append({"kind": "unplaced_line", "text": "".join(t[0] for t in row if not item.spacing(t[0]))})
             else:
                 pending = None
                 for ch, pos, glyph, s, dx, width, spacing in row:
-                    if is_spacing(ch):
+                    if item.spacing(ch):
                         continue
                     x = origin + dx
                     if pos in marks:
@@ -1663,6 +1840,8 @@ class Document:
         doc.next_id = max([int(project.get("next_id", 1))] + [int(i.split("-")[1]) + 1 for i in seen])
         current = project.get("current_page", 1)
         doc._check_page(current)
+        from .project_rules import verify_locked_items
+        verify_locked_items(doc)
         doc._ensure_layout()
         doc.project_digest = digest_bytes(project_bytes)
         return doc, current
