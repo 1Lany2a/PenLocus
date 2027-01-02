@@ -241,8 +241,9 @@ def _verify_expected_target(path, expected_digest):
 _CREATE_ONLY_RENAME = os.name == "nt"
 
 
-def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None, warnings=None) -> list:
-    path = path.absolute() if create_only else path.resolve()
+def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest=None, pre_publish=None,
+                  warnings=None) -> list:
+    path = path.absolute() if create_only or expected_digest is not None else path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     temp = Path(handle.name)
@@ -271,28 +272,38 @@ def _atomic_write(path: Path, data: bytes, *, create_only=False, expected_digest
                 handle.flush()
                 os.fsync(handle.fileno())
                 temp_identity = os.fstat(handle.fileno())
-            if expected_digest is not None:
-                # Serialize cooperating writers and check *after* staging the new bytes.
-                with _project_lock(path):
+
+            def publish():
+                nonlocal owns_temp
+                target_state = None
+                if create_only and (path.is_symlink() or path.exists()):
+                    raise FileExistsError(path)
+                if expected_digest is not None:
                     target_state = _verify_expected_target(path, expected_digest)
-                    _verify_staged_file(temp, temp_identity, data)
-                    if not _same_target_change_state(target_state, _target_change_state(path)):
-                        raise PaperInkError("工程文件已在外部更改，请另存为")
+                if pre_publish is not None:
+                    pre_publish()
+                _verify_staged_file(temp, temp_identity, data)
+                if target_state is not None and not _same_target_change_state(
+                        target_state, _target_change_state(path)):
+                    raise PaperInkError("工程文件已在外部更改，请另存为")
+                if create_only:
+                    if _CREATE_ONLY_RENAME:
+                        # Windows rename fails if another writer has claimed the destination.
+                        os.rename(temp, path)
+                    else:
+                        # link publishes a second name; temp still belongs to this writer.
+                        os.link(temp, path)
+                else:
                     os.replace(temp, path)
-                    owns_temp = False
-            elif not create_only:
-                _verify_staged_file(temp, temp_identity, data)
-                os.replace(temp, path)
-                owns_temp = False
-            elif _CREATE_ONLY_RENAME:
-                # Windows rename fails if another writer has claimed the destination.
-                _verify_staged_file(temp, temp_identity, data)
-                os.rename(temp, path)
-                owns_temp = False
+                owns_temp = create_only and not _CREATE_ONLY_RENAME
+
+            if expected_digest is not None or pre_publish is not None:
+                # Stage first, then serialize cooperating writers and check *inside*
+                # the same critical section that publishes the bytes.
+                with _project_lock(path):
+                    publish()
             else:
-                # link publishes a second name; temp still belongs to this writer.
-                _verify_staged_file(temp, temp_identity, data)
-                os.link(temp, path)
+                publish()
         except BaseException as exc:
             pending_error = exc
             raise
@@ -911,6 +922,7 @@ class Document:
         # the original PDF, and are not silently written on project load.
         self.export_options = {"pen_down_mm": 3.0, "return_to_start": False, "dot_dwell_ms": None}
         self.next_id = 1
+        self.project_digest = None
 
     def _read_pdf(self, readonly: bool):
         # PyMuPDF documents are always edited in RAM, not saved.  Opening the
@@ -1115,6 +1127,16 @@ class Document:
     def restore_locked(self, item, original, lines=None):
         from .project_rules import restore_locked
         return restore_locked(self, item, original, lines)
+
+    def clear_runtime_caches(self):
+        """Drop derived views and editable layouts without touching protected ink."""
+        self._native_shape_cache.clear()
+        self._render_cache.clear()
+        self.images.clear()
+        for items in self._fills.values():
+            for item in items:
+                if not item.locked:
+                    item.layout, item.layout_sha256, item.layout_state = None, "", "unplanned"
 
     def _ensure_layout(self, page_number=None):
         """Prepare ink without copying every point into an unused snapshot."""
@@ -1647,201 +1669,25 @@ class Document:
         self.suggested_origins[page] = (x, y)
 
     def to_project(self, current_page: int = 1) -> dict:
-        self._check_page(current_page)
-        self._ensure_layout()
-        fills = {str(p): [i.to_dict() for i in self._fills.get(p, [])] for p in range(1, self.page_count + 1)}
-        export_options = self.export_job_options()
-        # Keep ordinary files openable by v0.7. With no single-point marking
-        # requested there is no extra persisted setting; an enabled choice is
-        # always stored explicitly so reopening never turns it off silently.
-        if export_options["dot_dwell_ms"] is None:
-            del export_options["dot_dwell_ms"]
-        schema = STYLED_SCHEMA if any(i.runs or i.paragraphs or i.letter_spacing_mm
-                                      for items in self._fills.values() for i in items) else SCHEMA
-        if self.page_sizes_mm != self.pdf_page_sizes_mm or any(i.locked for items in self._fills.values() for i in items):
-            schema = PAPER_SCHEMA
-        if export_options.get("serpentine") or any(i.simulation or i.fallback_fonts for items in self._fills.values() for i in items):
-            schema = SIMULATION_SCHEMA
-        drawings = {str(p): copy.deepcopy(items) for p, items in self.drawings.items() if items}
-        if drawings:
-            schema = DRAWING_SCHEMA
-        return {
-            **({"drawings_by_page": drawings} if drawings else {}),
-            **({"fit_frames": self.fit_frames} if getattr(self, "fit_frames", {}) else {}),
-            "schema": schema,
-            **({"pdf_page_sizes_mm": copy.deepcopy(self.pdf_page_sizes_mm)} if schema in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA) else {}),
-            "pdf_sha256": self.pdf_sha256, "page_count": self.page_count,
-            "page_sizes_mm": copy.deepcopy(self.page_sizes_mm), "current_page": current_page,
-            **({"suggested_origins": dict(self.suggested_origins)} if self.suggested_origins else {}),
-            "fills_by_page": fills, "calibrations": {str(k): v.to_dict() for k, v in self.calibrations.items()},
-            "catalog_sha256": self.catalog.source_sha256, "next_id": self.next_id,
-            "export_options": export_options,
-        }
+        from .project_io import project_record
+        return copy.deepcopy(project_record(self, current_page))
 
     def peek_project(self, path: Path | str) -> dict:
-        """Validate equality before the caller decides what to do with a PDF version."""
-        path = Path(path).resolve()
-        if not path.is_file():
-            raise PaperInkError("PDF 文件不存在")
-        project = json.loads(Path(path).read_text(encoding="utf-8"))
+        from .project_io import read_project
+        record = read_project(path).record
         actual = digest_bytes(self.pdf_path.read_bytes())
-        return {"expected_pdf_sha256": project.get("pdf_sha256"), "actual_pdf_sha256": actual, "matches": project.get("pdf_sha256") == actual, "project_page_count": project.get("page_count"), "actual_page_count": self.page_count}
+        return {"expected_pdf_sha256": record.get("pdf_sha256"), "actual_pdf_sha256": actual,
+                "matches": record.get("pdf_sha256") == actual, "project_page_count": record.get("page_count"),
+                "actual_page_count": self.page_count}
 
     def save_project(self, project_path: Path | str, pdf_path: Path | str | None = None,
-                     current_page: int = 1, *, create_only=False, expected_digest=None) -> str:
-        target = Path(project_path).absolute() if create_only else Path(project_path).resolve()
-        if target.suffix.lower() not in (".plx", ".paperink"):
-            raise PaperInkError("工程文件必须使用 .plx 后缀")
-        if target == self.pdf_path:
-            raise PaperInkError("工程不能保存为原稿 PDF")
-        # A saved project stores a PDF filename beside it.  An identical PDF
-        # already there is reused; never leave it pointing at another folder.
-        if pdf_path is None:
-            relative = target.with_name(self.pdf_path.name)
-            if relative != self.pdf_path and relative.is_file():
-                if digest_bytes(relative.read_bytes()) != self.pdf_sha256:
-                    raise PaperInkError("工程目录已有同名但内容不同的 PDF，未覆盖；请另选工程名。")
-                pdf_path = relative
-        created_pdf = None
-        data = self.to_project(current_page)
-        data["pdf_filename"] = self.pdf_path.name
-        if pdf_path is not None:
-            source = Path(pdf_path).absolute()
-            if source.is_symlink():
-                raise FileExistsError(source)
-            if source == self.pdf_path or (source.exists() and self.pdf_path.exists() and source.samefile(self.pdf_path)):
-                raise PaperInkError("新副本必须和只读底稿分开")
-            if source.exists():
-                if digest_bytes(source.read_bytes()) != self.pdf_sha256:
-                    raise PaperInkError("目标 PDF 已存在且内容不同，未覆盖")
-            else:
-                created_pdf = source
-            data["pdf_filename"] = source.name
-        encoded = (json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
-        if created_pdf:
-            _atomic_write(created_pdf, self._source_bytes, create_only=True)
-        try:
-            _atomic_write(target, encoded, create_only=create_only, expected_digest=expected_digest)
-        except (OSError, PaperInkError) as exc:
-            if created_pdf:
-                # A second writer could already reference or have replaced the PDF.
-                raise PaperInkError(f"工程未保存，未删除新建的底稿副本：{created_pdf.name}") from exc
-            raise
-        return digest_bytes(encoded)
+                     current_page: int = 1, *, create_only=False, expected_digest=None,
+                     warnings=None) -> str:
+        from .project_io import save_document
+        return save_document(self, project_path, pdf_path, current_page, create_only=create_only,
+                             expected_digest=expected_digest, warnings=warnings)
 
     @classmethod
     def load_project(cls, project_path: Path | str, pdf_path: Path | str | None, catalog: GlyphCatalog) -> tuple["Document", int]:
-        project_path, = (Path(project_path).resolve(),)
-        if project_path.suffix.lower() not in (".plx", ".paperink") or not project_path.is_file():
-            raise PaperInkError("请选择有效的 .plx 工程文件")
-        try:
-            project_bytes = project_path.read_bytes()
-            project = json.loads(project_bytes.decode("utf-8"))
-        except (ValueError, UnicodeError) as exc:
-            raise PaperInkError("工程文件损坏：%s" % exc) from exc
-        if project.get("schema") not in SUPPORTED_SCHEMAS:
-            raise PaperInkError("工程文件版本不受支持")
-        if pdf_path is None:
-            name = project.get("pdf_filename", "")
-            if not isinstance(name, str) or not name.lower().endswith(".pdf") or any(c in name for c in "/\\:"):
-                raise PaperInkError("工程的配套 PDF 文件名无效")
-            pdf_path = project_path.with_name(name)
-            if pdf_path.is_symlink():
-                raise PaperInkError("请手动选择真实底稿文件")
-        pdf_path = Path(pdf_path).resolve()
-        if project_path == pdf_path:
-            raise PaperInkError("工程与原稿路径冲突")
-        if not pdf_path.is_file():
-            raise PaperInkError("底稿 PDF 不存在：%s" % pdf_path.name)
-        source_bytes = pdf_path.read_bytes()
-        actual = digest_bytes(source_bytes)
-        if actual != project.get("pdf_sha256"):
-            raise PaperInkError("PDF 版本/内容已变化，禁止套用旧填写位置（工程与 PDF 校验值不同）")
-        doc = cls(pdf_path, catalog, source_bytes=source_bytes)
-        if project.get("page_count") != doc.page_count:
-            raise PaperInkError("工程页数与 PDF 不一致，禁止套用")
-        doc.fit_frames = doc.checked_frames(project.get("fit_frames", {}))
-        recorded_catalog = project.get("catalog_sha256")
-        if recorded_catalog != catalog.source_sha256 and recorded_catalog not in catalog.compatible_project_sha256s:
-            raise PaperInkError("字体资产版本与工程保存时不同，禁止静默替换字形")
-        # Keep the PDF fingerprint and native dimensions independent of the physical sheet.
-        if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA):
-            if project.get("pdf_page_sizes_mm") != doc.pdf_page_sizes_mm:
-                raise PaperInkError("原始 PDF 页面尺寸与工程记录不一致")
-            doc.page_sizes_mm = doc.checked_sizes(project.get("page_sizes_mm"))
-        elif project.get("page_sizes_mm") != doc.page_sizes_mm:
-            raise PaperInkError("页面尺寸与工程记录不一致，禁止套用旧版面")
-        seen = set()
-        for key, records in project.get("fills_by_page", {}).items():
-            page = int(key)
-            doc._check_page(page)
-            if not isinstance(records, list):
-                raise PaperInkError("工程填写层结构错误")
-            items = []
-            for record in records:
-                item = FillItem.from_dict(record)
-                if any(key not in catalog.fonts for key in item.fallback_fonts):
-                    raise PaperInkError("工程缺少补充字体，请先在字体库导入原字体文件后再打开")
-                for font in [item.font_key, *(style.get("font") for style in item.runs.values())]:
-                    if isinstance(font, str) and font.startswith("local-") and font not in catalog.fonts:
-                        raise PaperInkError("工程缺少本地字体，请先在字体库导入原字体文件后再打开")
-                if item.page_number != page or item.id in seen or not re.fullmatch(r"fill-\d{3,}", item.id):
-                    raise PaperInkError("工程填写块的页号或标识无效")
-                if item.align not in ("left", "center", "right") or item.layout_state not in ("unplanned", "valid", "overflow", "missing") or item.write_state not in ("unplanned", "need_review", "written_atomic", "partial", "unknown"):
-                    raise PaperInkError("工程填写块状态无效")
-                if project["schema"] in (PAPER_SCHEMA, SIMULATION_SCHEMA, DRAWING_SCHEMA):
-                    w, h = doc.page_sizes_mm[page - 1]
-                    if (min(item.x_mm, item.y_mm) < 0 or item.x_mm + item.width_mm > w + .001
-                            or item.y_mm + item.height_mm > h + .001):
-                        raise PaperInkError("书写区超出纸张范围")
-                seen.add(item.id)
-                items.append(item)
-            doc._fills[page] = items
-        for key, point in project.get("suggested_origins", {}).items():
-            if not isinstance(point, list) or len(point) != 2:
-                raise PaperInkError("建议原点坐标格式错误")
-            doc.suggest_origin(int(key), *point)
-        if project["schema"] == DRAWING_SCHEMA:
-            from .drawing import checked_drawings
-            drawings = project.get("drawings_by_page")
-            if not isinstance(drawings, dict) or not drawings:
-                raise PaperInkError("工程缺少绘迹")
-            for key, records in drawings.items():
-                if not key.isdecimal() or len(key) > 9 or str(int(key)) != key:
-                    raise PaperInkError("绘迹页号无效")
-                page = int(key)
-                doc._check_page(page)
-                doc.drawings[page] = checked_drawings(records, doc.page_sizes_mm[page-1], seen,
-                                                      precision=12 if key in doc.fit_frames else 3)
-        for key, data in project.get("calibrations", {}).items():
-            page = int(key)
-            doc._check_page(page)
-            if not isinstance(data, dict):
-                raise PaperInkError("标定记录格式错误")
-            if data.get("page_number") != page or data.get("pdf_sha256") != doc.pdf_sha256:
-                raise PaperInkError("标定页或底稿版本与工程不一致")
-            cal = Calibration.from_dict(data, page_size_mm=doc.page_sizes_mm[page - 1])
-            doc.calibrations[page] = cal
-        # Older project/4 files have no export options. Their fill records
-        # are unchanged; use the same possible defaults as the pure generator
-        # (Z3 down, no return). The GUI explicitly offers its return setting
-        # for a new export in this window, without migrating the opened file.
-        opts = project.get("export_options")
-        if opts is not None:
-            base_options = {"pen_down_mm", "return_to_start"}
-            if (not isinstance(opts, dict) or not isinstance(opts.get("pen_down_mm"), (int, float))
-                    or not isinstance(opts.get("return_to_start"), bool)
-                    or not base_options <= set(opts) <= base_options | {"dot_dwell_ms", "serpentine"}):
-                raise PaperInkError("工程出码设置格式无效")
-            try:
-                doc.set_export_options(**opts)
-            except PaperInkError as exc:
-                raise PaperInkError("工程出码设置无效：%s" % exc) from exc
-        doc.next_id = max([int(project.get("next_id", 1))] + [int(i.split("-")[1]) + 1 for i in seen])
-        current = project.get("current_page", 1)
-        doc._check_page(current)
-        from .project_rules import verify_locked_items
-        verify_locked_items(doc)
-        doc._ensure_layout()
-        doc.project_digest = digest_bytes(project_bytes)
-        return doc, current
+        from .project_io import load_document, read_project
+        return load_document(read_project(project_path), pdf_path, catalog, cls)

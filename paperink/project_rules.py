@@ -84,11 +84,15 @@ def verify_locked_items(doc):
                 item.simulation.setdefault("draft_version", 3)
 
 
-def prepare_project(doc, *, keep_preview=False):
-    """Only the desktop may retain untrusted display data for its first frame."""
+def prepare_project(doc):
+    """Verify protected ink before discarding any replaceable cache."""
+    verify_locked_items(doc)
+    doc.clear_runtime_caches()
+    doc._ensure_layout()
+
+
+def validate_editable(doc):
     for page in range(1, doc.page_count + 1):
         for item in doc.fills(page):
             validate_loaded_item(item, doc.catalog.fonts)
             validate_region(item, doc.page_sizes_mm[page-1])
-            if not keep_preview and not item.locked:
-                item.layout, item.layout_sha256, item.layout_state = None, "", "unplanned"

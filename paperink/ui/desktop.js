@@ -4,7 +4,7 @@
 let frames={},paperBoxes={},options={}, busy=false, changed=false;
 const inkCache=new Map();
 const serialize=()=>JSON.stringify({pages:committedPages(),anchors,sizes,frames,options});
-const payload=()=>({version:source.version,page:page+1,pages:committedPages(),anchors,sizes,frames,options});
+const payload=()=>({version:source.version,nextId:seq+1,page:page+1,pages:committedPages(),anchors,sizes,frames,options});
 
 const fontRevision=()=>[settings.autoFallback,settings.fallbackLimit,fonts.length].join();
 function refreshFontLayouts(){
@@ -117,6 +117,15 @@ function openDocument(op,args={}){
   render()
  })
 }
+function saveWarningNote(warnings){
+ if(!Array.isArray(warnings)||!warnings.length)return '';
+ const items=warnings.map(w=>{
+  const type=w.file_type==='pdf'?'PDF':w.file_type==='plx'?'PLX':'文件';
+  const name=String(w.target||'').split(/[\\/]/).pop()||'文件';
+  return type+': '+name
+ });
+ return ' · '+warnings.length+' 条暂存清理警告（'+items.join(', ')+'）'
+}
 function save(saveAs=false){
  if(pendingBox)select(null);
  if(!source||mode==='anchor')return;
@@ -131,7 +140,11 @@ function save(saveAs=false){
    }
    saved=serialize()
   }else saved=snapshot;
-  sync();toast('工程已保存 · '+result.name)
+  sync();
+  const base=result.migratedCompanion
+    ?'工程已保存 · '+result.name+' · 已将旧配套 PDF '+result.migratedCompanion+' 另存为 '+result.companion+'（原底稿保留）'
+    :'工程已保存 · '+result.name+(result.companion?' · '+result.companion:'');
+  toast(base+saveWarningNote(result.warnings))
  })
 }
 

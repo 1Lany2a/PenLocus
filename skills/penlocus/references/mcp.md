@@ -7,6 +7,7 @@
 - list_fonts 和 check_glyphs 指定 project 可核对对应字库。list_blocks 返回块 ID。add_block 传 text、x_mm、y_mm、width_mm、height_mm。update_block 和 delete_block 按 block_id 定位。save_project 另存副本。编辑工程要传 output，导入字体直接返回 font_key。
 - validate_layout 查看每页结果。set_origin 使用页面坐标 x_mm、y_mm。export_ink_pdf、export_gcode 各处理一页。
 - 响应中 isError 为真时检查原因，不切换输入工程。成功写出 PLX 后仍需检查 valid。G-code 导出成功保留 `output` 或 `pages`/`outputs`，并返回 `published`（每项含 `name`、`sha256`）；若有暂存清理警告，还返回 `warnings`（每项含 `kind: cleanup`、`page`、`target`、暂存基名 `staging` 和脱敏原因 `reason`）。部分页已发布后失败时 `isError` 为真，`structuredContent` 和文本 JSON 都含 `error`、`published`、`failed`（`name`、`error`）及 `not_attempted`，之前或本次的清理警告仍放在 `warnings`；已发布文件与外部文件保留，修正后重新校对并用新文件名导出。
+- 工程创建、编辑或另存成功保留原有输出字段；仅当新底稿或 PLX 发布后清理暂存失败时追加 `warnings`（每项含 `kind: cleanup`、`file_type: pdf|plx`、`target`、暂存基名 `staging` 和脱敏原因 `reason`）。这类警告表示已经保存成功，不需要重复写入；若 PDF 已发布而 PLX 真正失败，`isError` 为真并保留原故障及警告，按错误修正后重试。
 
 例如在第 1 页已有一个名称栏的情况下，缩小字号可这样调用 update_block。
 

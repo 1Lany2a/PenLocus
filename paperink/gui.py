@@ -7,7 +7,6 @@ from __future__ import annotations
 import base64
 import copy
 import io
-import json
 import math
 import os
 import sys
@@ -23,6 +22,7 @@ from PIL import Image, ImageTk
 
 from .core import (Document, GlyphCatalog, PaperInkError, POSITION_TOLERANCE_MM, digest_bytes, _atomic_write,
                    preferred_font_asset, FONTS_DEFAULT, DEFAULT_VARIATION_STRENGTH, VARIATION_STRENGTH_FIELDS)
+from .project_io import load_document, read_project
 from .preview import export_ink_pdf
 from .calibration_ui import open_calibration_dialog
 from .machine import (build_grbl_job, write_grbl_job, validate_pen_down_mm, validate_return_to_start,
@@ -475,15 +475,14 @@ class PaperInkApp(CanvasViewMixin):
             self._refresh_font_inventory()
         return applied
 
-    def _catalog_for_project(self, project_path):
+    def _catalog_for_project(self, source):
         """Reuse a compatible frozen asset; new collections open old layouts losslessly.
 
         The preferred collection opens its verified predecessor projects while
         preserving all saved strokes. Unknown layouts are still refused by
         Document.load_project, never silently replaced.
         """
-        data = json.loads(Path(project_path).read_text(encoding="utf-8"))
-        recorded = data.get("catalog_sha256")
+        recorded = source.catalog_digest
         if recorded == self._preferred_catalog.source_sha256:
             return self._preferred_catalog
         if self._preferred_catalog.source_path != FONTS_DEFAULT.resolve():
@@ -541,9 +540,9 @@ class PaperInkApp(CanvasViewMixin):
     def load_from_files(self, project_path, pdf_path=None, page=None):
         try:
             project_path = Path(project_path).resolve()
-            pdf = Path(pdf_path).resolve() if pdf_path else project_path.with_name(json.loads(project_path.read_text(encoding="utf-8")).get("pdf_filename", "_missing_.pdf"))
-            catalog = self._catalog_for_project(project_path)
-            doc, saved_page = Document.load_project(project_path, pdf, catalog)
+            source = read_project(project_path)
+            catalog = self._catalog_for_project(source)
+            doc, saved_page = load_document(source, pdf_path, catalog)
             # This is an explicit choice for the next export in this window,
             # not a migration of the opened file or a modification to its Z.
             doc.export_options["return_to_start"] = True
@@ -557,7 +556,7 @@ class PaperInkApp(CanvasViewMixin):
             self.refresh_all()
             self._sync_export_options()
             if doc.catalog is self._preferred_catalog:
-                recorded = json.loads(project_path.read_text(encoding="utf-8")).get("catalog_sha256")
+                recorded = source.catalog_digest
                 asset_note = " · 原笔迹已保留，新字库已可选" if recorded != doc.catalog.source_sha256 else ""
             else:
                 asset_note = " · 沿用该工程保存时的样本字库"
@@ -595,10 +594,20 @@ class PaperInkApp(CanvasViewMixin):
                     # PDF's name from a different directory.
                     pdf_copy = candidate
         try:
-            self.doc.save_project(target, pdf_path=pdf_copy, current_page=self.page)
+            create = save_as or not self.current_project
+            warnings = []
+            digest = self.doc.save_project(target, pdf_path=pdf_copy, current_page=self.page,
+                                           create_only=create, expected_digest=None if create else self.doc.project_digest,
+                                           warnings=warnings)
+            self.doc.project_digest = digest
+            if pdf_copy:
+                self.doc.pdf_path = pdf_copy
             self.current_project, self.dirty = target.resolve(), False
             self.refresh_source()
-            self.set_status("已保存工程：%s · 原稿 PDF 未被改写。" % target.name)
+            status = "已保存工程：%s · %s" % (target.name, self.doc.pdf_path.name)
+            if warnings:
+                status += " · %d 条暂存清理警告" % len(warnings)
+            self.set_status(status)
             self.title_tick()
             return True
         except Exception as exc:

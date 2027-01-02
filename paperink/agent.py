@@ -3,7 +3,6 @@
 """Agent workspace. Edits always create a fresh PLX beside its source PDF."""
 import ctypes
 import io
-import json
 import math
 import copy
 import os
@@ -19,7 +18,8 @@ from .font_library import (EXTENSIONS, FontLibrary, font_directory,
                            plan_fallbacks, project_catalog, sample_strokes)
 from .machine import checked_gcode_bytes, review_grbl_job, write_grbl_job
 from .paper import resize_page
-from .project_rules import prepare_project
+from .project_io import load_document, read_project, save_document
+from .project_rules import validate_editable
 from .preview import composite_pdf_files, ink_pdf_bytes
 
 LIMIT = 160 * 1024 * 1024
@@ -572,6 +572,7 @@ class Workspace:
         self.catalog = None
         self.font_dir = font_dir or font_directory()
         self.library = None
+        self.last_save_warnings = []
 
     def file(self, name, suffixes, new=False):
         if (not isinstance(name, str) or not name or any(c in name for c in "/\\:")
@@ -648,15 +649,16 @@ class Workspace:
         if "project" not in args:
             return None, 1
         path = self.file(args["project"], (".plx", ".paperink"))
-        meta = json.loads(path.read_text("utf8"))
-        pdf = self.file(meta["pdf_filename"], (".pdf",))
-        catalog = project_catalog(self.catalog, meta.get("catalog_sha256"), self.library)
-        doc, current = Document.load_project(path, pdf, catalog)
-        prepare_project(doc)
+        source = read_project(path)
+        pdf = self.file(source.pdf_name, (".pdf",))
+        catalog = project_catalog(self.catalog, source.catalog_digest, self.library)
+        doc, current = load_document(source, pdf, catalog)
+        validate_editable(doc)
         return doc, current
 
     def call(self, name, args):
         validate(name, args)
+        self.last_save_warnings = []
         doc, current = self.load(args)
         catalog = doc.catalog if doc else self.catalog
         if name == "import_font":
@@ -690,7 +692,6 @@ class Workspace:
             pdf = self.file(target.with_suffix(".pdf").name, (".pdf",), True)
             size = paper_size(args, blank=True)
             doc = Document.blank(catalog, size)
-            doc.pdf_path = pdf
             doc.page_sizes_mm[0] = size
         if name == "create_project":
             doc = Document.open_pdf(self.file(args["pdf"], (".pdf",)), catalog)
@@ -727,7 +728,7 @@ class Workspace:
         else:
             path = self.file(args["output"], (".plx",), True)
             if name == "create_blank":
-                result.update(pdf=doc.pdf_path.name, size_mm=size)
+                result.update(pdf=pdf.name, size_mm=size)
             elif name == "set_paper_size":
                 size = paper_size(args)
                 change_size(doc, page, size)
@@ -777,14 +778,21 @@ class Workspace:
                     result.update(edit_block(doc, block, args, new=name == "add_block"))
                 result["block_id"] = block.id
             result.update(report(doc, page))
-            project = doc.to_project(page)
-            project["pdf_filename"] = doc.pdf_path.name
-            data = json.dumps(project, ensure_ascii=False, allow_nan=False).encode("utf8")
-            if len(data) > LIMIT:
-                raise PaperInkError("工程超过 160 MB，请拆分")
-        if name == "create_blank":
-            with doc.pdf_path.open("xb") as stream:
-                stream.write(doc._source_bytes)
+            blank = name == "create_blank"
+            save_warnings = []
+            try:
+                save_document(doc, path, pdf if blank else None, page, create_only=True,
+                              compact=True, limit=LIMIT, exclusive_pdf=blank, warnings=save_warnings)
+            except BaseException as exc:
+                collected = getattr(exc, "cleanup_warnings", None)
+                if collected is None:
+                    collected = save_warnings
+                self.last_save_warnings = [dict(item) for item in collected]
+                raise
+            self.last_save_warnings = [dict(item) for item in save_warnings]
+            if save_warnings:
+                result["warnings"] = [dict(item) for item in save_warnings]
+            return {**result, "output": path.name}
         with path.open("xb") as stream:
             stream.write(data)
         return {**result, "output": path.name}

@@ -26,8 +26,12 @@ def exercise(folder):
 
     prefs = {"guided": True, "language": "en"}
     errors = []
+    fail_save = []
 
     def request(op, state):
+        if op == "save" and fail_save:
+            fail_save.pop()
+            return {"error": "Test save failure"}
         if op == "drawingEffect":
             time.sleep(.12)
         if op == "preferences":
@@ -54,6 +58,11 @@ def exercise(folder):
         try:
             window.events.loaded.wait(10)
             wait_for("!!source && !busy && $('files').textContent.trim()==='File'")
+            assert js("saveWarningNote([{file_type:'pdf',target:'new.pdf'}])===' · 1 条暂存清理警告（PDF: new.pdf）'")
+            assert js("saveWarningNote([{file_type:'plx',target:'C:/tmp/new.plx'},{file_type:'pdf',target:'new.pdf'}])===' · 2 条暂存清理警告（PLX: new.plx, PDF: new.pdf）'")
+            assert js("localeUI.translate('工程已保存 · new.plx · new.pdf · 1 条暂存清理警告（PDF: new.pdf）')==='Project saved as new.plx and new.pdf. 1 temporary-file cleanup warning(s): PDF: new.pdf.'")
+            assert js("localeUI.translate('工程已保存 · new.plx · 1 条暂存清理警告（PLX: new.plx）')==='Project saved as new.plx. 1 temporary-file cleanup warning(s): PLX: new.plx.'")
+            assert js("localeUI.translate('工程已保存 · legacy.plx · 已将旧配套 PDF .reference.pdf 另存为 legacy.pdf（原底稿保留） · 1 条暂存清理警告（PDF: legacy.pdf）')==='Project saved as legacy.plx. Old companion PDF .reference.pdf was copied to legacy.pdf; the original was kept. 1 temporary-file cleanup warning(s): PDF: legacy.pdf.'")
             assert js("""[.25,.55,1,2,3.5].every(zoom=>{
                 const scale=zoom*96/25.4;
                 const raw=cleanLine(Array.from({length:5001},(_,i)=>
@@ -470,6 +479,10 @@ def exercise(folder):
             js("""document.querySelector('dialog[open] [data-action="清除所有笔迹"]').click();true""")
             js("hoverSave('savePair');true")
             assert js("getComputedStyle($('saveAs')).visibility==='visible'")
+            fail_save.append(True)
+            js("window.beforeFailure=saved;ctrlSave();true")
+            wait_for("!busy && saved===window.beforeFailure && saved!==serialize()")
+            assert not fail_save
             js("travel(true);hoverSave('savePair','pointerleave');hoverSave('savePair');true")
             assert js("saved===serialize() && getComputedStyle($('saveAs')).visibility==='hidden'")
             js("paperDialog(true,null,[210,297]);$('applyPaper').click();true")
